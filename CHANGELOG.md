@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-24
+
 ### Added
 
 - **Vault encryption switch** — Settings → Security & Vault now has a Vault Encryption toggle. When it is on, the vault works as before: master password, unlock/lock, auto-lock, OS keyring and biometrics. When it is off, Termimus needs no vault password and stores saved credentials unencrypted on this device; lock/unlock, auto-lock, keyring and biometrics are disabled, and exporting a backup requires a passphrase. Turning it off decrypts existing credentials after a confirmation warning; turning it back on asks for a new master password and re-encrypts everything. On first launch and after resetting the vault, a muted “Skip encryption” option below Create Vault lets you start without a master password. Sync encryption stays independent of this switch.
@@ -45,116 +47,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.10.1] - 2026-12-23
 
-### Added
+- **Russian interface**, plus translations for Quick Connect, update notice and lock screen. (#97)
+- **Nested host groups and snippet packages** — organize hosts and snippets with recursive groups, breadcrumbs and search. (#95, part of #87)
+- **Serial port connections** — open USB-serial and built-in serial devices in their own terminal tab.
+- **Import hosts from a file** — CSV, plain `user@host:port` lists, or `~/.ssh/config` with preview, group creation, and skip/update options. (#102, part of #87)
+- **Changed host key prompt** — compare old and new fingerprints and trust the new key in place. (#100)
+- **Smarter keyword highlighting** — fewer false IP matches, better plural/MAC detection, wrapped-line alignment, and configurable behavior. (#93)
+- **Security** — updated the SSH library's RSA implementation and a cookie library.
 
-- **Russian interface** — choose Русский in Settings → General to use Termimus
-  in Russian. The Quick Connect dialog, update notice and lock screen are now
-  translated in every language too. (#97)
-
-- **Nested host groups** — groups can now contain subgroups, to any depth.
-  Create one with New Group from inside a group or with New Subgroup from a
-  group's context menu, and move a group by choosing its Parent Group in
-  Edit Group. A breadcrumb shows where you are, host counts include
-  subgroups, and searching inside a group also finds hosts in its subgroups.
-  (#95, part of #87)
-
-- **Changed host key prompt** — when a server presents a different host key
-  than the one you trusted, Termimus now shows both fingerprints and lets you
-  trust the new key right away, instead of only an error that sent you to
-  Known Hosts. The connection is still refused until you choose; press Retry
-  after trusting the new key. (#100)
-
-- **Serial port connections** — connect to serial devices (USB-serial
-  adapters, built-in ports) from Quick Connect, in a new entry under Run
-  Local Terminal. Clicking the Serial row opens a setup dialog where you
-  choose the port and line settings (baud rate, with data bits, parity, stop
-  bits and flow control under Advanced options), then click Connect to open
-  the device in its own tab like any other session, without replacing the
-  connection you are viewing. If the device is unplugged, the session closes
-  cleanly instead of hanging.
-
-- **Snippet packages** — snippets can now be organized into named snippet
-  packages and nested subpackages, mirroring host groups. Browse packages
-  with a breadcrumb, create or rename them from the Snippets page, and pick a
-  package when editing a snippet. A snippet assigned to a package is listed
-  inside that package instead of at the top level, both on the Snippets page
-  and in the terminal sidebar; searching still covers every package and
-  subpackage. Packages use the same group-card style as host groups, and the
-  top level no longer shows an empty hint while packages are listed there.
-  Snippet packages, their nesting, and package deletions sync through the
-  encrypted backup and self-hosted relay like the rest of your data.
-
-- **Import hosts from a file** — Hosts → Import adds many hosts at once from
-  a CSV file, a plain list with one `user@host:port` per line, or your
-  `~/.ssh/config` (Host aliases with HostName, User, Port and ProxyJump). A preview
-  shows every row first, missing groups (such as `Prod/DB`) are created, and
-  hosts that already exist can be skipped or updated. Passwords are never
-  imported (you are asked for them when connecting); keys are linked by their Keychain name. A CSV template with
-  examples can be downloaded from the dialog. (#102, part of #87)
-
-### Changed
-
-- **Deleting a group** now moves its hosts and subgroups up to the parent
-  group instead of to Ungrouped.
-- **Smarter keyword highlighting** — timestamps and code like `std::vec` are
-  no longer mistaken for IP addresses, plural and past forms ("errors",
-  "failed") are recognized, and Cisco-style MAC addresses (`001a.2b3c.4d5e`)
-  are highlighted. Highlighting keeps up with continuous output and stays
-  aligned on wrapped lines and wide characters. Text a program already
-  colored is left as is, and full-screen apps like vim and htop are not
-  highlighted (both configurable in Settings → Terminal & Theme). A rule that
-  repeatedly takes too long is paused instead of slowing the app, and
-  Settings marks it with a Resume button; Settings also says when
-  highlighting cannot run at all. (#93)
-- **Hosts without a saved password** — a host set to Password login with
-  the password field left empty, such as an imported host, no longer fails
-  with "No password configured". Like `ssh user@host`, Termimus uses your SSH
-  agent if one is running and otherwise asks for the password (or 2FA code)
-  when connecting, for terminals, SFTP, tunnels and jump hosts. Clearing the
-  password of a saved host now removes it. (#108, part of #87)
-
-### Fixed
-
-- **Tab names with terminal titles** — with "Use terminal-set title as tab
-  name" on, tabs no longer switch to the shell's own `user@host: folder` title,
-  which only repeated the host name; they keep your host or workspace name and
-  take over a title only when a program sets one (vim, tmux, a build script,
-  …).
-- **macOS: connections to local network hosts** — Termimus now asks for the
-  macOS Local Network permission, so SSH, SFTP and tunnels to LAN hosts no
-  longer fail with "No route to host" (error 65) when the app is opened from
-  Finder or the Dock. If the permission is denied, the error now explains
-  where to allow it. (#80, part of #71)
-- **High CPU usage while idle** — the pulsing "vault unlocked" and update
-  indicators in the sidebar kept the app redrawing continuously, even with
-  nothing open. They are now static. (#88)
-- **Prompts with emoji** — the terminal now uses the same character widths as
-  remote shells, so prompts containing emoji such as ⚡ (zsh's agnoster theme
-  as root) no longer shift the cursor or garble line editing. (#90)
-- **IP highlighting** — clock times like `14:41:16` are no longer highlighted
-  as IPv6 addresses. (#89)
-- **Quick Connect to unsaved hosts** — typing an address such as
-  `user@203.0.113.10` or `[2001:db8::1]:2222` in Quick Connect now connects
-  instead of failing with "Host not found". Termimus uses your SSH agent if
-  one is running and otherwise asks for the password. (#99, closes #94)
-- **SFTP browser on Windows: other drives** — the local pane now has a drive
-  picker next to the path, so you can browse and transfer files on D:, USB
-  sticks and mapped network drives instead of only C:. Going up now stops at
-  the root of the current drive. (#107, closes #103)
-- **Copying from terminal apps over SSH** — full-screen apps such as OpenCode,
-  vim and tmux can now put text on your clipboard from the remote session, so
-  choosing Copy inside the app actually reaches your computer. (#106, closes #104)
-- **Shift+Enter in terminal apps over SSH** — pressing Shift+Enter (and
-  Ctrl+Enter or Alt+Enter) inside apps like OpenCode now inserts a new line
-  instead of submitting the prompt, the same way it does in dedicated
-  terminals. (#106, closes #105)
-
-### Security
-
-- **Dependency updates** — updated the SSH library and its RSA
-  implementation to fix a timing side channel that could leak RSA private
-  key material (Marvin Attack), and updated a cookie library used by the app
-  framework.
+[Full release notes](https://github.com/termimus/termimus-ssh/releases/tag/v0.10.1)
 
 ## [0.10.0] - 2026-11-26
 
@@ -292,7 +193,8 @@ details.
 - **0.1.0 / 0.1.1** (2026-09-23) — initial release: SSH terminal, SFTP,
   encrypted keychain, port forwarding, snippets, optional self-hosted sync.
 
-[Unreleased]: https://github.com/termimus/termimus-ssh/compare/v0.10.1...HEAD
+[Unreleased]: https://github.com/termimus/termimus-ssh/compare/v0.10.2...HEAD
+[0.10.2]: https://github.com/termimus/termimus-ssh/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/termimus/termimus-ssh/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/termimus/termimus-ssh/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/termimus/termimus-ssh/compare/v0.8.0...v0.9.0
