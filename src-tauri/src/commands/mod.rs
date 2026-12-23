@@ -134,14 +134,25 @@ pub fn vault_keyring_save(state: State<AppState>) -> Result<(), String> {
     Ok(())
 }
 
+/// Result of trying to unlock the vault from the OS keyring entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyringUnlock {
+    Unlocked,
+    /// No key is stored in the keyring (first run, or the user cleared it).
+    NoEntry,
+    /// The stored key no longer matches the vault verifier (master password
+    /// changed elsewhere) — it was deleted and the vault left locked.
+    StaleKey,
+}
+
 /// Internal helper to unlock the vault from a stored OS Keyring entry.
-pub(crate) fn unlock_from_keyring_internal(state: &AppState) -> Result<bool, String> {
+pub(crate) fn unlock_from_keyring_internal(state: &AppState) -> Result<KeyringUnlock, String> {
     let entry = KeyringEntry::new(KEYRING_SERVICE, KEYRING_USER)
         .map_err(|e| format!("Keyring init failed: {e}"))?;
 
     let hex_key = match entry.get_password() {
         Ok(k) => k,
-        Err(keyring::Error::NoEntry) => return Ok(false),
+        Err(keyring::Error::NoEntry) => return Ok(KeyringUnlock::NoEntry),
         Err(e) => return Err(format!("Keyring read failed: {e}")),
     };
 
@@ -170,12 +181,14 @@ pub(crate) fn unlock_from_keyring_internal(state: &AppState) -> Result<bool, Str
         .ok_or_else(|| "Corrupted vault state: nonce missing".to_string())?;
 
     match state.vault.decrypt(&verifier_ct, &verifier_nonce) {
-        Ok(decrypted) if decrypted == VaultManager::verification_payload() => Ok(true),
+        Ok(decrypted) if decrypted == VaultManager::verification_payload() => {
+            Ok(KeyringUnlock::Unlocked)
+        }
         _ => {
             // Key is stale (e.g. master password was changed elsewhere) — clear it.
             state.vault.lock();
             let _ = entry.delete_credential();
-            Ok(false)
+            Ok(KeyringUnlock::StaleKey)
         }
     }
 }
@@ -186,7 +199,7 @@ pub(crate) fn unlock_from_keyring_internal(state: &AppState) -> Result<bool, Str
 /// daemon unavailable) are surfaced as `Err`.
 #[tauri::command]
 pub fn vault_keyring_unlock(state: State<AppState>) -> Result<bool, String> {
-    unlock_from_keyring_internal(&state)
+    Ok(unlock_from_keyring_internal(&state)? == KeyringUnlock::Unlocked)
 }
 
 /// Check if a vault key is currently stored in the OS keyring.
@@ -227,11 +240,9 @@ pub async fn vault_biometric_unlock(state: State<'_, AppState>) -> Result<bool, 
         return Err("Biometric authentication is not supported or enrolled on this device.".to_string());
     }
 
-    let has_key = vault_keyring_has_key().unwrap_or(false);
-    if !has_key {
-        return Err("No saved vault key found in OS Keyring. Please unlock with master password first to enable biometric unlock.".to_string());
-    }
-
+    // Authenticate first, then read the keyring exactly once. Checking for the
+    // key beforehand would read the keyring entry twice and, on macOS, can
+    // raise a second keychain access prompt.
     let authenticated = tokio::task::spawn_blocking(|| {
         crate::biometric::authenticate("Unlock Termimus Vault")
     })
@@ -242,7 +253,17 @@ pub async fn vault_biometric_unlock(state: State<'_, AppState>) -> Result<bool, 
         return Ok(false);
     }
 
-    unlock_from_keyring_internal(&state)
+    match unlock_from_keyring_internal(&state)? {
+        KeyringUnlock::Unlocked => Ok(true),
+        KeyringUnlock::NoEntry => Err(
+            "No saved vault key found in OS Keyring. Please unlock with master password first to enable biometric unlock."
+                .to_string(),
+        ),
+        KeyringUnlock::StaleKey => Err(
+            "The saved vault key is no longer valid. Please unlock with your master password."
+                .to_string(),
+        ),
+    }
 }
 
 /// Remove the stored key from the OS keyring (when user disables the feature

@@ -78,6 +78,12 @@ export function SyncSection() {
   }, [serverUrl, getDevices]);
 
   useEffect(() => {
+    // Secrets are restored lazily; reading them when Sync settings open keeps
+    // the fields populated without prompting at app startup.
+    void useSyncStore.getState().loadSecrets();
+  }, []);
+
+  useEffect(() => {
     if (serverUrl) {
       loadDevices();
       // Silently test connection in background to update status banner to CONNECTED
