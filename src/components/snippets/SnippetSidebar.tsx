@@ -18,6 +18,8 @@ import {
   Lock,
   Eye,
   EyeOff,
+  FolderPlus,
+  ClipboardPaste,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useShallow } from "zustand/react/shallow";
@@ -26,17 +28,23 @@ import { useSnippetStore } from "../../stores/useSnippetStore";
 import { useSessionStore } from "../../stores/useSessionStore";
 import { useConfirmStore } from "../../stores/useConfirmStore";
 import { getAllLeafPanes } from "../../lib/layoutTree";
+import { buildFolderTree } from "../../lib/folderTree";
+import { copyText } from "../../lib/clipboard";
 import { Snippet } from "../../lib/api";
+import { SnippetFolderBrowser } from "./SnippetFolderBrowser";
 
 export function SnippetSidebar() {
   const { t } = useTranslation();
   const {
     snippets,
+    folders,
+    selectedFolderId,
     isLoading,
     refresh,
     deleteSnippet,
     openCreateModal,
     openEditModal,
+    openCreateFolderModal,
   } = useSnippetStore();
 
   const {
@@ -67,6 +75,7 @@ export function SnippetSidebar() {
     ok: boolean;
   } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [selectedSnippetId, setSelectedSnippetId] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
@@ -122,20 +131,39 @@ export function SnippetSidebar() {
   const hasConnectedTerminal = Boolean(activeTab?.connected) || connectedLeafTabs.length > 0;
   const isMultiTerminal = connectedLeafTabs.length > 1;
 
+  // Snippets visible at the current folder level. While searching, a folder
+  // also searches its whole subtree so matches in subgroups aren't hidden. At
+  // the top level only snippets outside any package are listed (packaged ones
+  // live inside their package), while search still covers every package.
+  const folderTree = useMemo(() => buildFolderTree(folders), [folders]);
+  const activeFolder = selectedFolderId ? folderTree.byId.get(selectedFolderId) : undefined;
+  const hasSearchQuery = searchQuery.trim().length > 0;
+  const scopedSnippets = useMemo(() => {
+    if (!selectedFolderId) {
+      if (hasSearchQuery) return snippets;
+      return snippets.filter((s) => !s.folder_id || !folderTree.byId.has(s.folder_id));
+    }
+    if (hasSearchQuery) {
+      const ids = folderTree.descendantIds(selectedFolderId);
+      return snippets.filter((s) => s.folder_id != null && ids.has(s.folder_id));
+    }
+    return snippets.filter((s) => s.folder_id === selectedFolderId);
+  }, [snippets, selectedFolderId, folderTree, hasSearchQuery]);
+
   // Extract all unique tags (excluding system tag "secret")
   const allTags = useMemo(() => {
     const tagSet = new Set<string>();
-    snippets.forEach((s) =>
+    scopedSnippets.forEach((s) =>
       s.tags.forEach((t) => {
         if (t.toLowerCase() !== "secret") tagSet.add(t);
       })
     );
     return Array.from(tagSet).sort();
-  }, [snippets]);
+  }, [scopedSnippets]);
 
   // Filter snippets by query and selected tag
   const filteredSnippets = useMemo(() => {
-    let result = snippets;
+    let result = scopedSnippets;
     if (selectedTag) {
       result = result.filter((s) => s.tags.includes(selectedTag));
     }
@@ -147,9 +175,16 @@ export function SnippetSidebar() {
         s.command.toLowerCase().includes(q) ||
         s.tags.some((t) => t.toLowerCase().includes(q))
     );
-  }, [snippets, searchQuery, selectedTag]);
+  }, [scopedSnippets, searchQuery, selectedTag]);
 
-  // Run execution handler
+  // Opened a folder that holds no snippets at all (empty or only subgroups).
+  const isEmptyFolder = Boolean(activeFolder) && scopedSnippets.length === 0;
+  // Top level with every snippet packaged away and no active search/tag: the
+  // package cards above are the content, so no empty-state placeholder is shown.
+  const isEmptyRoot =
+    !selectedFolderId && scopedSnippets.length === 0 && !hasSearchQuery && !selectedTag;
+
+  // Run execution handler (broadcast to every split terminal in the group)
   const handleExecute = useCallback(
     async (snippet: Snippet, mode: "auto" | "broadcast" | "single") => {
       const res = await sendSnippetToTerminals(snippet.command, mode);
@@ -167,9 +202,27 @@ export function SnippetSidebar() {
     [sendSnippetToTerminals, t]
   );
 
+  const handlePaste = useCallback(
+    async (snippet: Snippet) => {
+      // Typed into the shell's input line without pressing Enter.
+      const res = await sendSnippetToTerminals(snippet.command, "auto", false);
+      const feedbackMsg = res.ok
+        ? res.count > 1
+          ? t("snippets.sidebar.pasteSuccessMulti", { count: res.count })
+          : t("snippets.sidebar.pasteSuccess", { target: res.targets[0] || "terminal" })
+        : t("snippets.sidebar.sendFailed");
+
+      setRunFeedback({ id: snippet.id, message: feedbackMsg, ok: res.ok });
+      setTimeout(() => {
+        setRunFeedback((prev) => (prev?.id === snippet.id ? null : prev));
+      }, 2000);
+    },
+    [sendSnippetToTerminals, t]
+  );
+
   const handleCopy = useCallback(async (id: string, text: string) => {
     try {
-      await navigator.clipboard.writeText(text);
+      await copyText(text);
       setCopiedId(id);
       setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
     } catch {
@@ -205,6 +258,13 @@ export function SnippetSidebar() {
         <RightPanelTabs />
 
         <div className="flex shrink-0 items-center gap-0.5">
+          <button
+            onClick={() => openCreateFolderModal(selectedFolderId ?? undefined)}
+            title={t("snippets.folders.newFolderTooltip")}
+            className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--surface-high)] hover:text-[var(--primary)] transition-colors cursor-pointer"
+          >
+            <FolderPlus size={14} />
+          </button>
           <button
             onClick={openCreateModal}
             title={t("snippets.sidebar.createTooltip")}
@@ -373,22 +433,29 @@ export function SnippetSidebar() {
       </div>
 
       {/* ── Snippets List ─────────────────────────────────────────────────── */}
-      <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5">
+      <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
+        <SnippetFolderBrowser compact />
         {isLoading && snippets.length === 0 ? (
           <div className="flex h-32 flex-col items-center justify-center text-xs text-[var(--text-muted)] gap-2">
             <Loader2 size={16} className="animate-spin text-[var(--primary)]" />
             <span>{t("snippets.sidebar.loadingLibrary")}</span>
           </div>
-        ) : filteredSnippets.length === 0 ? (
+        ) : isEmptyRoot ? null : filteredSnippets.length === 0 ? (
           <div className="flex h-48 flex-col items-center justify-center text-center text-[var(--text-muted)] px-3">
             <Braces size={28} className="mb-2 opacity-30" />
             <p className="text-xs font-semibold text-[var(--text-primary)]">
-              {snippets.length === 0 ? t("snippets.sidebar.noSnippetsTitle") : t("snippets.sidebar.noSnippetsSearchTitle")}
+              {snippets.length === 0
+                ? t("snippets.sidebar.noSnippetsTitle")
+                : isEmptyFolder
+                  ? t("snippets.folders.noSnippetsInFolder")
+                  : t("snippets.sidebar.noSnippetsSearchTitle")}
             </p>
             <p className="text-[11px] mt-1 text-[var(--text-muted)]">
               {snippets.length === 0
                 ? t("snippets.sidebar.noSnippetsDesc")
-                : t("snippets.sidebar.noSnippetsSearchDesc")}
+                : isEmptyFolder
+                  ? t("snippets.folders.emptyFolderDesc", { folder: activeFolder?.name ?? "" })
+                  : t("snippets.sidebar.noSnippetsSearchDesc")}
             </p>
             {snippets.length === 0 && (
               <button
@@ -402,7 +469,7 @@ export function SnippetSidebar() {
           </div>
         ) : (
           filteredSnippets.map((snippet) => (
-            <SidebarSnippetCard
+            <SidebarSnippetRow
               key={snippet.id}
               snippet={snippet}
               hasActiveTerminal={hasConnectedTerminal}
@@ -411,11 +478,10 @@ export function SnippetSidebar() {
               connectedCount={connectedLeafTabs.length}
               activeHostLabel={activeTab?.hostLabel || "Active"}
               feedback={runFeedback?.id === snippet.id ? runFeedback : null}
-              isCopied={copiedId === snippet.id}
+              isSelected={selectedSnippetId === snippet.id}
+              onSelect={setSelectedSnippetId}
               onExecute={handleExecute}
-              onCopy={handleCopy}
-              onEdit={openEditModal}
-              onDelete={handleDelete}
+              onPaste={handlePaste}
               onContextMenu={handleSnippetContextMenu}
             />
           ))
@@ -425,83 +491,140 @@ export function SnippetSidebar() {
       {/* Right-Click Context Menu */}
       {contextMenu && (
         <div
-          className="fixed z-50 min-w-[200px] rounded-xl border border-[var(--border)] bg-[var(--surface-high)]/95 p-1 text-xs text-[var(--text-primary)] shadow-2xl backdrop-blur-md select-none animate-in fade-in zoom-in-95 duration-75"
+          className="fixed z-50 min-w-[200px] rounded-xl border border-[var(--border)] bg-[var(--surface-low)] p-1.5 text-xs text-[var(--text-primary)] shadow-2xl select-none animate-in fade-in zoom-in-95 duration-100"
           style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
           onPointerDown={(e) => e.stopPropagation()}
         >
           {contextMenu.type === "snippet" && contextMenu.snippet ? (
-            <>
-              {/* Run */}
-              <button
-                onClick={() => {
-                  handleExecute(contextMenu.snippet!, "auto");
-                  setContextMenu(null);
-                }}
-                disabled={!hasConnectedTerminal}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--primary)] hover:text-black transition-colors group disabled:opacity-40 disabled:pointer-events-none"
-              >
-                <Play size={13} />
-                <span>
-                  {isMultiTerminal && isBroadcast
-                    ? `Run on All (${connectedLeafTabs.length})`
-                    : "Run in Terminal"}
-                </span>
-              </button>
+            (() => {
+              const snippet = contextMenu.snippet;
+              const close = () => setContextMenu(null);
+              return (
+                <>
+                  {/* Run in the current terminal (or all, when sync is on) */}
+                  <button
+                    role="menuitem"
+                    onClick={() => {
+                      handleExecute(snippet, "auto");
+                      close();
+                    }}
+                    disabled={!hasConnectedTerminal}
+                    title={
+                      hasConnectedTerminal
+                        ? undefined
+                        : t("snippets.sidebar.connectSessionPrompt")
+                    }
+                    className={`${MENU_ITEM} hover:bg-[var(--primary)] hover:text-[var(--on-primary)] disabled:opacity-40 disabled:pointer-events-none`}
+                  >
+                    <Play size={13} />
+                    <span>
+                      {isMultiTerminal && isBroadcast
+                        ? t("snippets.sidebar.runOnAll", { count: connectedLeafTabs.length })
+                        : t("snippets.sidebar.runInTerminal")}
+                    </span>
+                  </button>
 
-              <div className="my-1 h-[1px] bg-[var(--border)]" />
+                  {/* Edit */}
+                  <button
+                    role="menuitem"
+                    onClick={() => {
+                      openEditModal(snippet);
+                      close();
+                    }}
+                    className={MENU_ITEM}
+                  >
+                    <Pencil size={13} />
+                    <span>{t("snippets.modal.titleEdit")}</span>
+                  </button>
 
-              {/* Copy Command */}
-              <button
-                onClick={() => {
-                  handleCopy(contextMenu.snippet!.id, contextMenu.snippet!.command);
-                  setContextMenu(null);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--surface-container)] hover:text-[var(--text-primary)] transition-colors group"
-              >
-                <Copy size={13} />
-                <span>Copy Command</span>
-              </button>
+                  {/* Run in All Tabs */}
+                  <button
+                    role="menuitem"
+                    onClick={() => {
+                      handleExecute(snippet, "broadcast");
+                      close();
+                    }}
+                    disabled={!hasConnectedTerminal || !isMultiTerminal}
+                    title={
+                      !hasConnectedTerminal
+                        ? t("snippets.sidebar.connectSessionPrompt")
+                        : !isMultiTerminal
+                          ? t("snippets.sidebar.runInAllTabsHint")
+                          : t("snippets.sidebar.broadcastToAllTooltip", { count: connectedLeafTabs.length })
+                    }
+                    className={`${MENU_ITEM} disabled:opacity-40 disabled:pointer-events-none`}
+                  >
+                    <Radio size={13} />
+                    <span>{t("snippets.sidebar.runInAllTabs")}</span>
+                  </button>
 
-              {/* Edit */}
-              <button
-                onClick={() => {
-                  openEditModal(contextMenu.snippet!);
-                  setContextMenu(null);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--surface-container)] hover:text-[var(--text-primary)] transition-colors group"
-              >
-                <Pencil size={13} />
-                <span>Edit Snippet</span>
-              </button>
+                  {/* Paste (typed into the input line without pressing Enter) */}
+                  <button
+                    role="menuitem"
+                    onClick={() => {
+                      handlePaste(snippet);
+                      close();
+                    }}
+                    disabled={!hasConnectedTerminal}
+                    title={
+                      hasConnectedTerminal
+                        ? t("snippets.sidebar.pasteTooltip")
+                        : t("snippets.sidebar.connectSessionPrompt")
+                    }
+                    className={`${MENU_ITEM} disabled:opacity-40 disabled:pointer-events-none`}
+                  >
+                    <ClipboardPaste size={13} />
+                    <span>{t("snippets.sidebar.paste")}</span>
+                  </button>
 
-              <div className="my-1 h-[1px] bg-[var(--border)]" />
+                  {/* Copy */}
+                  <button
+                    role="menuitem"
+                    onClick={() => {
+                      handleCopy(snippet.id, snippet.command);
+                      close();
+                    }}
+                    className={MENU_ITEM}
+                  >
+                    {copiedId === snippet.id ? (
+                      <Check size={13} className="text-[var(--success)]" />
+                    ) : (
+                      <Copy size={13} />
+                    )}
+                    <span>
+                      {copiedId === snippet.id ? t("snippets.sidebar.copiedToast") : t("snippets.copy")}
+                    </span>
+                  </button>
 
-              {/* Delete */}
-              <button
-                onClick={() => {
-                  handleDelete(contextMenu.snippet!.id, contextMenu.snippet!.title);
-                  setContextMenu(null);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--danger)] hover:text-white transition-colors group"
-              >
-                <Trash2 size={13} />
-                <span>Delete Snippet</span>
-              </button>
-            </>
+                  <div className="my-1 h-[1px] bg-[var(--border)]" />
+
+                  {/* Delete */}
+                  <button
+                    role="menuitem"
+                    onClick={() => {
+                      handleDelete(snippet.id, snippet.title);
+                      close();
+                    }}
+                    className={`${MENU_ITEM} text-[var(--danger)] hover:bg-[var(--danger)]/20 hover:text-[var(--danger)]`}
+                  >
+                    <Trash2 size={13} />
+                    <span>{t("snippets.deleteConfirm.confirmLabel")}</span>
+                  </button>
+                </>
+              );
+            })()
           ) : (
-            <>
-              {/* New Snippet */}
-              <button
-                onClick={() => {
-                  openCreateModal();
-                  setContextMenu(null);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--primary)] hover:text-black transition-colors group"
-              >
-                <Plus size={13} />
-                <span>New Snippet</span>
-              </button>
-            </>
+            <button
+              role="menuitem"
+              onClick={() => {
+                openCreateModal();
+                setContextMenu(null);
+              }}
+              className={`${MENU_ITEM} hover:bg-[var(--primary)] hover:text-[var(--on-primary)]`}
+            >
+              <Plus size={13} />
+              <span>{t("snippets.newSnippet")}</span>
+            </button>
           )}
         </div>
       )}
@@ -510,10 +633,17 @@ export function SnippetSidebar() {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-// MEMOIZED SIDEBAR SNIPPET ITEM CARD
+// MENU + ROW SHARED STYLES
 // ══════════════════════════════════════════════════════════════════════════════
 
-interface SidebarSnippetCardProps {
+const MENU_ITEM =
+  "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] transition-colors cursor-pointer hover:bg-[var(--surface-high)]";
+
+// ══════════════════════════════════════════════════════════════════════════════
+// MEMOIZED SIDEBAR SNIPPET ROW
+// ══════════════════════════════════════════════════════════════════════════════
+
+interface SidebarSnippetRowProps {
   snippet: Snippet;
   hasActiveTerminal: boolean;
   isMultiTerminal: boolean;
@@ -521,15 +651,20 @@ interface SidebarSnippetCardProps {
   connectedCount: number;
   activeHostLabel: string;
   feedback: { message: string; ok: boolean } | null;
-  isCopied: boolean;
+  isSelected: boolean;
+  onSelect: (id: string) => void;
   onExecute: (snippet: Snippet, mode: "auto" | "broadcast" | "single") => void;
-  onCopy: (id: string, text: string) => void;
-  onEdit: (snippet: Snippet) => void;
-  onDelete: (id: string, title?: string) => void;
+  onPaste: (snippet: Snippet) => void;
   onContextMenu?: (e: React.MouseEvent, snippet: Snippet) => void;
 }
 
-const SidebarSnippetCard = memo(function SidebarSnippetCard({
+/**
+ * Termius-style snippet row: `{}` icon + title on the first line, a single
+ * muted monospace line of the command below it, Run/Paste buttons on hover,
+ * and the full action menu on right-click. Single click selects the row,
+ * double click runs it.
+ */
+const SidebarSnippetRow = memo(function SidebarSnippetRow({
   snippet,
   hasActiveTerminal,
   isMultiTerminal,
@@ -537,97 +672,135 @@ const SidebarSnippetCard = memo(function SidebarSnippetCard({
   connectedCount,
   activeHostLabel,
   feedback,
-  isCopied,
+  isSelected,
+  onSelect,
   onExecute,
-  onCopy,
-  onEdit,
-  onDelete,
+  onPaste,
   onContextMenu,
-}: SidebarSnippetCardProps) {
+}: SidebarSnippetRowProps) {
   const { t } = useTranslation();
-  const isSecret = snippet.tags.some((t) => t.toLowerCase() === "secret");
+  const isSecret = snippet.tags.some((tag) => tag.toLowerCase() === "secret");
+  const displayTags = snippet.tags.filter((tag) => tag.toLowerCase() !== "secret");
   const [isRevealed, setIsRevealed] = useState(false);
-  const displayTags = snippet.tags.filter((t) => t.toLowerCase() !== "secret");
+  const willBroadcast = isMultiTerminal && isSyncActive;
+  // One-line preview: the first non-empty line of the command.
+  const preview = snippet.command.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+  const isMasked = isSecret && !isRevealed;
 
   return (
     <div
+      onClick={() => onSelect(snippet.id)}
+      onDoubleClick={() => {
+        if (hasActiveTerminal) onExecute(snippet, "auto");
+      }}
       onContextMenu={(e) => onContextMenu?.(e, snippet)}
-      className="group/item flex flex-col rounded-lg border border-[var(--border)] bg-[var(--surface-container)] p-2.5 hover:border-[var(--border-subtle)] transition-all shadow-xs"
+      className={`group/item flex cursor-pointer flex-col gap-1.5 rounded-lg border bg-[var(--surface-container)] px-2.5 py-2 shadow-xs transition-all ${
+        isSelected
+          ? "border-[var(--primary)]/50 bg-[var(--surface-high)]/40"
+          : "border-[var(--border)] hover:border-[var(--border-subtle)]"
+      }`}
     >
-      {/* Card Header */}
-      <div className="flex items-center justify-between mb-1.5 min-w-0">
-        <div className="flex items-center gap-1.5 min-w-0 pr-1">
-          <h4 className="text-xs font-semibold text-[var(--text-primary)] truncate">
-            {snippet.title}
-          </h4>
-          {isSecret && (
-            <span
-              title={t("snippets.sidebar.secretBadgeTooltip")}
-              className="flex items-center gap-1 rounded bg-[var(--warning)]/15 border border-[var(--warning)]/30 px-1.5 py-0.2 text-[9px] font-mono text-[var(--warning)] font-semibold shrink-0"
-            >
-              <Lock size={9} />
-              <span>{t("snippets.sidebar.secretBadge")}</span>
-            </span>
-          )}
+      {/* Header: snippet glyph, title, secret badge, hover actions */}
+      <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[var(--primary)]/10 text-[var(--primary)]">
+          <Braces size={12} />
         </div>
-        <div className="flex items-center gap-0.5 shrink-0 opacity-80 group-hover/item:opacity-100 transition-opacity">
+        <h4
+          className="min-w-0 flex-1 truncate text-xs font-semibold text-[var(--text-primary)]"
+          title={snippet.title}
+        >
+          {snippet.title}
+        </h4>
+        {isSecret && (
+          <span
+            title={t("snippets.sidebar.secretBadgeTooltip")}
+            className="flex shrink-0 items-center gap-1 rounded border border-[var(--warning)]/30 bg-[var(--warning)]/15 px-1.5 py-0.2 font-mono text-[9px] font-semibold text-[var(--warning)]"
+          >
+            <Lock size={9} />
+            <span>{t("snippets.sidebar.secretBadge")}</span>
+          </span>
+        )}
+
+        {/* Hover actions (kept in layout so the title truncates without shifting) */}
+        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/item:opacity-100 focus-within:opacity-100">
           {isSecret && (
             <button
-              onClick={() => setIsRevealed((prev) => !prev)}
-              title={isRevealed ? t("snippets.sidebar.hideSecretTooltip") : t("snippets.sidebar.revealSecretTooltip")}
-              className={`rounded p-1 transition-colors cursor-pointer ${
+              onClick={(e) => {
+                e.stopPropagation();
+                setIsRevealed((prev) => !prev);
+              }}
+              title={
                 isRevealed
-                  ? "text-[var(--warning)] bg-[var(--warning)]/15"
+                  ? t("snippets.sidebar.hideSecretTooltip")
+                  : t("snippets.sidebar.revealSecretTooltip")
+              }
+              className={`flex h-6 w-6 items-center justify-center rounded-md transition-colors cursor-pointer ${
+                isRevealed
+                  ? "bg-[var(--warning)]/15 text-[var(--warning)]"
                   : "text-[var(--text-muted)] hover:bg-[var(--surface-high)] hover:text-[var(--text-primary)]"
               }`}
             >
-              {isRevealed ? <EyeOff size={12} /> : <Eye size={12} />}
+              {isRevealed ? <EyeOff size={11} /> : <Eye size={11} />}
             </button>
           )}
           <button
-            onClick={() => onCopy(snippet.id, snippet.command)}
-            title={isCopied ? t("snippets.sidebar.copiedToast") : t("snippets.sidebar.copyCommandTooltip")}
-            className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-high)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+            onClick={(e) => {
+              e.stopPropagation();
+              onExecute(snippet, "auto");
+            }}
+            disabled={!hasActiveTerminal}
+            title={
+              !hasActiveTerminal
+                ? t("snippets.sidebar.connectSessionPrompt")
+                : willBroadcast
+                  ? t("snippets.sidebar.broadcastToAllTooltip", { count: connectedCount })
+                  : t("snippets.sidebar.runInActive", { target: activeHostLabel })
+            }
+            className={`flex h-6 w-6 items-center justify-center rounded-md border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+              willBroadcast
+                ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--on-primary)] hover:bg-[var(--primary-hover)]"
+                : "border-[var(--border)] bg-[var(--surface-high)] text-[var(--primary)] hover:border-[var(--primary)] hover:bg-[var(--primary)] hover:text-[var(--on-primary)]"
+            }`}
           >
-            {isCopied ? <Check size={12} className="text-[var(--success)]" /> : <Copy size={12} />}
+            {willBroadcast ? <Radio size={11} className="animate-pulse" /> : <Play size={11} />}
           </button>
           <button
-            onClick={() => onEdit(snippet)}
-            title={t("snippets.sidebar.editSnippetTooltip")}
-            className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-high)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+            onClick={(e) => {
+              e.stopPropagation();
+              onPaste(snippet);
+            }}
+            disabled={!hasActiveTerminal}
+            title={
+              hasActiveTerminal
+                ? t("snippets.sidebar.pasteTooltip")
+                : t("snippets.sidebar.connectSessionPrompt")
+            }
+            className="flex h-6 w-6 items-center justify-center rounded-md border border-[var(--border)] bg-[var(--surface-high)] text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-highest)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           >
-            <Pencil size={12} />
-          </button>
-          <button
-            onClick={() => onDelete(snippet.id, snippet.title)}
-            title={t("snippets.sidebar.deleteSnippetTooltip")}
-            className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--danger)]/20 hover:text-[var(--danger)] transition-colors cursor-pointer"
-          >
-            <Trash2 size={12} />
+            <ClipboardPaste size={12} />
           </button>
         </div>
       </div>
 
-      {/* Command Code Preview */}
-      <div className="relative mb-2">
-        <pre className="max-h-20 overflow-y-auto rounded bg-[var(--canvas)] border border-[var(--border)] p-1.5 text-[11px] font-mono text-[var(--text-primary)] whitespace-pre-wrap break-all leading-tight select-text">
-          {isSecret && !isRevealed ? (
-            <span className="tracking-widest text-[var(--text-muted)] select-none font-sans font-bold text-xs">
-              ••••••••••••••••••••
-            </span>
-          ) : (
-            snippet.command
-          )}
-        </pre>
+      {/* Command preview — project code-block styling, single line */}
+      <div
+        className="truncate rounded-md border border-[var(--border)] bg-[var(--canvas)] px-2 py-1 font-mono text-[10px] leading-4 text-[var(--text-muted)]"
+        title={isMasked ? undefined : snippet.command}
+      >
+        {isMasked ? (
+          <span className="tracking-widest select-none">••••••••••••••••••</span>
+        ) : (
+          <span className="select-text">{preview || snippet.command}</span>
+        )}
       </div>
 
-      {/* Tags */}
+      {/* Tags (secret is already shown as the badge above) */}
       {displayTags.length > 0 && (
-        <div className="mb-2 flex flex-wrap gap-1">
+        <div className="flex flex-wrap gap-1">
           {displayTags.map((tag) => (
             <span
               key={tag}
-              className="rounded bg-[var(--surface-high)] px-1.5 py-0.2 text-[9px] font-mono text-[var(--text-muted)]"
+              className="rounded bg-[var(--surface-high)] px-1.5 py-0.2 font-mono text-[9px] text-[var(--text-muted)]"
             >
               #{tag}
             </span>
@@ -635,68 +808,24 @@ const SidebarSnippetCard = memo(function SidebarSnippetCard({
         </div>
       )}
 
-      {/* Execution Action Button(s) */}
-      <div className="mt-auto flex flex-col gap-1">
-        {feedback ? (
-          <div
-            className={`flex items-center justify-center gap-1.5 rounded py-1.5 text-xs font-semibold font-mono animate-in fade-in duration-150 ${
-              feedback.ok
-                ? "bg-[var(--success)]/15 text-[var(--success)] border border-[var(--success)]/30"
-                : "bg-[var(--danger)]/15 text-[var(--danger)] border border-[var(--danger)]/30"
-            }`}
-          >
-            {feedback.ok ? <CheckCircle2 size={13} /> : <AlertCircle size={13} />}
-            <span className="truncate">{feedback.message}</span>
-          </div>
-        ) : (
-          <div className="flex items-center gap-1">
-            {/* Primary Action Button */}
-            <button
-              onClick={() => onExecute(snippet, "auto")}
-              disabled={!hasActiveTerminal}
-              title={
-                !hasActiveTerminal
-                  ? t("snippets.sidebar.connectSessionPrompt")
-                  : isMultiTerminal && isSyncActive
-                  ? t("snippets.sidebar.broadcastToAllTooltip", { count: connectedCount })
-                  : t("snippets.sidebar.runInActive", { target: activeHostLabel })
-              }
-              className={`flex-1 flex items-center justify-center gap-1.5 rounded py-1.5 text-xs font-semibold transition-all disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer ${
-                isMultiTerminal && isSyncActive
-                  ? "bg-[var(--primary)] text-black hover:bg-[var(--primary-hover)] shadow-xs"
-                  : "bg-[var(--surface-high)] text-[var(--primary)] border border-[var(--border)] hover:bg-[var(--primary)] hover:text-black hover:border-[var(--primary)]"
-              }`}
-            >
-              {isMultiTerminal && isSyncActive ? (
-                <>
-                  <Radio size={12} className="animate-pulse" />
-                  <span>{t("snippets.sidebar.runOnAll", { count: connectedCount })}</span>
-                </>
-              ) : (
-                <>
-                  <Play size={11} />
-                  <span>{t("snippets.sidebar.runInTerminal")}</span>
-                </>
-              )}
-            </button>
-
-            {/* If in Multi-terminal mode, offer the alternative execution target */}
-            {isMultiTerminal && hasActiveTerminal && (
-              <button
-                onClick={() => onExecute(snippet, isSyncActive ? "single" : "broadcast")}
-                title={
-                  isSyncActive
-                    ? t("snippets.sidebar.runActiveOnlyTooltip", { target: activeHostLabel })
-                    : t("snippets.sidebar.broadcastToAllTooltip", { count: connectedCount })
-                }
-                className="flex items-center justify-center rounded px-2 py-1.5 text-[10px] font-mono border border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-high)] transition-colors shrink-0 cursor-pointer"
-              >
-                {isSyncActive ? t("snippets.sidebar.activeOnly") : t("snippets.sidebar.allCount", { count: connectedCount })}
-              </button>
-            )}
-          </div>
-        )}
-      </div>
+      {/* Run / paste result, shown briefly in the row */}
+      {feedback && (
+        <div
+          className={`flex items-center gap-1.5 rounded border px-2 py-1 font-mono text-[10px] font-semibold animate-in fade-in duration-150 ${
+            feedback.ok
+              ? "border-[var(--success)]/30 bg-[var(--success)]/15 text-[var(--success)]"
+              : "border-[var(--danger)]/30 bg-[var(--danger)]/15 text-[var(--danger)]"
+          }`}
+        >
+          {feedback.ok ? (
+            <CheckCircle2 size={11} className="shrink-0" />
+          ) : (
+            <AlertCircle size={11} className="shrink-0" />
+          )}
+          <span className="truncate">{feedback.message}</span>
+        </div>
+      )}
     </div>
   );
 });
+

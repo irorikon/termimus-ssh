@@ -443,7 +443,9 @@ export function Header({
             // every cd. The OSC title is shown as secondary info instead
             // (pane header + tooltip). The "Use terminal-set title as tab
             // name" setting restores the old PuTTY-style behaviour for
-            // people who want it.
+            // people who want it; those shell prompt titles are dropped when
+            // the title is recorded (see isShellPromptTitle), so turning the
+            // setting on keeps the host label until a program sets a title.
             const focusedTabId =
               isActive && activePaneId
                 ? findPaneById(group.rootPane, activePaneId)?.activeTabId ??

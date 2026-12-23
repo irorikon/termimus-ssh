@@ -21,7 +21,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { api, type Host } from "../../lib/api";
-import { useSessionStore, ADHOC_HOST_PREFIX } from "../../stores/useSessionStore";
+import { useSessionStore, ADHOC_HOST_PREFIX, sessionWriteTarget } from "../../stores/useSessionStore";
 import { useHostStore } from "../../stores/useHostStore";
 import { useSettingsStore } from "../../stores/useSettingsStore";
 import { useTerminalThemeStore } from "../../stores/useTerminalThemeStore";
@@ -207,7 +207,7 @@ function readCursorLine(sessionId: string): string | null {
 
 async function writeToSession(sessionId: string, text: string) {
   const tab = useSessionStore.getState().tabs.find((t) => t.id === sessionId);
-  const writeFn = tab?.isLocal || sessionId.startsWith("local-") ? api.writeLocalPty : api.writeSsh;
+  const writeFn = sessionWriteTarget(tab, sessionId);
   await writeFn(sessionId, Array.from(textEncoder.encode(text)));
 }
 
@@ -341,7 +341,10 @@ function applyAppearanceToEntry(entry: TerminalSessionEntry, sessionId?: string)
       if (entry.lastSize.cols !== cols || entry.lastSize.rows !== rows) {
         entry.lastSize = { cols, rows };
         if (sessionId) {
-          api.resizeSsh(sessionId, cols, rows).catch(() => {});
+          const tab = useSessionStore.getState().tabs.find((t) => t.id === sessionId);
+          if (!tab?.isSerial && !sessionId.startsWith("serial-")) {
+            api.resizeSsh(sessionId, cols, rows).catch(() => {});
+          }
         }
       }
     }
@@ -440,8 +443,12 @@ function adjustTerminalFontSize(
     if (cols >= 20 && rows >= 5) {
       const entry = terminalPool.get(targetSessionId);
       if (entry) entry.lastSize = { cols, rows };
-      const isTargetLocal = targetSessionId.startsWith("local-") || Boolean(useSessionStore.getState().tabs.find((t) => t.id === targetSessionId)?.isLocal);
-      (isTargetLocal ? api.resizeLocalPty : api.resizeSsh)(targetSessionId, cols, rows).catch(() => {});
+      const targetTab = useSessionStore.getState().tabs.find((t) => t.id === targetSessionId);
+      // Serial ports have no PTY/window size: nothing to report.
+      if (!targetTab?.isSerial && !targetSessionId.startsWith("serial-")) {
+        const isTargetLocal = targetSessionId.startsWith("local-") || Boolean(targetTab?.isLocal);
+        (isTargetLocal ? api.resizeLocalPty : api.resizeSsh)(targetSessionId, cols, rows).catch(() => {});
+      }
     }
   } catch {
     // ignore
@@ -703,6 +710,7 @@ export function XtermView({ sessionId, hostId, visible, isFocused = true }: Xter
   const host = useHostStore((s) => s.hosts.find((h) => h.id === hostId));
   const tab = useSessionStore((s) => s.tabs.find((t) => t.id === sessionId));
   const isLocal = sessionId.startsWith("local-") || Boolean(tab?.isLocal);
+  const isSerial = sessionId.startsWith("serial-") || Boolean(tab?.isSerial);
   const adhoc = tab?.adhoc;
 
   const [isSearchOpen, setIsSearchOpen] = useState(false);
@@ -834,6 +842,42 @@ export function XtermView({ sessionId, hostId, visible, isFocused = true }: Xter
 
   const startConnection = useCallback(
     (cols: number, rows: number) => {
+      if (isSerial) {
+        const config = useSessionStore.getState().tabs.find((t) => t.id === sessionId)?.serialConfig;
+        if (!config) return;
+        const entry = terminalPool.get(sessionId);
+        if (entry) {
+          entry.connectionLogs = [];
+          entry.connectionError = null;
+          entry.hasConnected = false;
+        }
+        setConnectionError(null);
+        api
+          .openSerial(sessionId, config)
+          .then(() => {
+            const poolEntry = terminalPool.get(sessionId);
+            if (poolEntry) {
+              poolEntry.hasConnected = true;
+              poolEntry.connectionError = null;
+            }
+            setIsConnected(true);
+            setConnected(sessionId, true);
+          })
+          .catch((e) => {
+            const errStr = String(e);
+            const poolEntry = terminalPool.get(sessionId);
+            if (poolEntry) {
+              poolEntry.hasConnected = false;
+              poolEntry.connectionError = errStr;
+            }
+            setIsConnected(false);
+            setConnectionError(errStr);
+            setError(sessionId, errStr);
+            termRef.current?.write(`\r\n\x1b[31mFailed to open serial port: ${errStr}\x1b[0m\r\n`);
+          });
+        return;
+      }
+
       if (isLocal) {
         setIsConnected(true);
         setConnected(sessionId, true);
@@ -901,7 +945,7 @@ export function XtermView({ sessionId, hostId, visible, isFocused = true }: Xter
           termRef.current?.write(`\r\n\x1b[31mFailed to connect: ${errStr}\x1b[0m\r\n`);
         });
     },
-    [hostId, sessionId, host, adhoc, setConnected, setError, isLocal]
+    [hostId, sessionId, host, adhoc, setConnected, setError, isLocal, isSerial]
   );
 
   useEffect(() => {
@@ -1044,9 +1088,7 @@ export function XtermView({ sessionId, hostId, visible, isFocused = true }: Xter
         for (const tid of targetSessionIds) {
           trackInput(tid, data);
           const targetTab = storeTabs.find((t) => t.id === tid);
-          const writeFn = (targetTab?.isLocal || tid.startsWith("local-"))
-            ? api.writeLocalPty
-            : api.writeSsh;
+          const writeFn = sessionWriteTarget(targetTab, tid);
           writeFn(tid, bytes).catch((e) => console.error("terminal write failed:", e));
         }
       });
@@ -1062,7 +1104,18 @@ export function XtermView({ sessionId, hostId, visible, isFocused = true }: Xter
       // Stream listeners
       const unlistenFns: Array<() => void> = [];
 
-      if (isLocal) {
+      if (isSerial) {
+        listen<number[]>(`serial-data-${sessionId}`, (event) => {
+          const bytes = new Uint8Array(event.payload);
+          term.write(bytes);
+        }).then((unlisten) => unlistenFns.push(unlisten));
+
+        // Emitted when the reader thread stops: the device was unplugged or the
+        // port was closed from the backend. Mirror the PTY/SSH behaviour.
+        listen<void>(`serial-closed-${sessionId}`, () => {
+          closeSession(sessionId);
+        }).then((unlisten) => unlistenFns.push(unlisten));
+      } else if (isLocal) {
         listen<number[]>(`pty-data-${sessionId}`, (event) => {
           const bytes = new Uint8Array(event.payload);
           term.write(bytes);
@@ -1172,7 +1225,9 @@ export function XtermView({ sessionId, hostId, visible, isFocused = true }: Xter
               if (entry) {
                 entry.lastSize = { cols, rows };
               }
-              (isLocal ? api.resizeLocalPty : api.resizeSsh)(sessionId, cols, rows).catch(() => {});
+              if (!isSerial) {
+                (isLocal ? api.resizeLocalPty : api.resizeSsh)(sessionId, cols, rows).catch(() => {});
+              }
             }
           }
         } catch {
@@ -1238,7 +1293,9 @@ export function XtermView({ sessionId, hostId, visible, isFocused = true }: Xter
           ) {
             lastSizeRef.current = { cols, rows };
             if (entry) entry.lastSize = { cols, rows };
-            (isLocal ? api.resizeLocalPty : api.resizeSsh)(sessionId, cols, rows).catch(() => {});
+            if (!isSerial) {
+              (isLocal ? api.resizeLocalPty : api.resizeSsh)(sessionId, cols, rows).catch(() => {});
+            }
           }
         }
       } catch {
@@ -1247,7 +1304,7 @@ export function XtermView({ sessionId, hostId, visible, isFocused = true }: Xter
     });
 
     return () => cancelAnimationFrame(frame);
-  }, [visible, isFocused, sessionId, isLocal]);
+  }, [visible, isFocused, sessionId, isLocal, isSerial]);
 
   // React to theme/font/highlight changes from Settings without reconnecting.
   useEffect(() => {

@@ -21,6 +21,8 @@ interface CustomSelectProps {
   searchable?: boolean;
   /** More compact padding and radius for toolbars and table headers */
   compact?: boolean;
+  /** Matches modal form inputs (same radius and font size as a text field) */
+  field?: boolean;
 }
 
 export function CustomSelect({
@@ -32,6 +34,7 @@ export function CustomSelect({
   className = "",
   searchable = false,
   compact = false,
+  field = false,
 }: CustomSelectProps) {
   const { t } = useTranslation();
   const effectivePlaceholder = placeholder ?? t("common.selectOption");
@@ -215,8 +218,12 @@ export function CustomSelect({
             ? `${selectedOption.label}${selectedOption.description ? ` ${selectedOption.description}` : ""}`
             : effectivePlaceholder
         }
-        className={`flex w-full items-center justify-between gap-2 border border-[var(--border)] bg-[var(--surface-container)] text-left text-xs transition-colors cursor-pointer focus:border-[var(--primary)] focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed hover:border-[var(--border)]/80 ${
-          compact ? "rounded-lg px-2.5 py-1.5" : "rounded-xl px-3 py-2"
+        className={`flex w-full items-center justify-between gap-2 border border-[var(--border)] bg-[var(--surface-container)] text-left transition-colors cursor-pointer focus:border-[var(--primary)] focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed hover:border-[var(--border)]/80 ${
+          compact
+            ? "rounded-lg px-2.5 py-1.5 text-xs"
+            : field
+              ? "rounded-md px-3 py-2 text-sm"
+              : "rounded-xl px-3 py-2 text-xs"
         } ${
           isOpen ? "border-[var(--primary)] ring-1 ring-[var(--primary)]/30" : ""
         }`}

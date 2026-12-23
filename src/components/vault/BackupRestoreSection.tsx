@@ -16,7 +16,13 @@ import {
 } from "lucide-react";
 import { save, open } from "@tauri-apps/plugin-dialog";
 import { api, ImportSummary } from "../../lib/api";
+import { useHostStore } from "../../stores/useHostStore";
+import { useKeychainStore } from "../../stores/useKeychainStore";
+import { useSnippetStore } from "../../stores/useSnippetStore";
+import { useTunnelStore } from "../../stores/useTunnelStore";
+import { useKnownHostsStore } from "../../stores/useKnownHostsStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
+import { useAiStore } from "../../stores/useAiStore";
 
 // ─── helpers ───────────────────────────────────────────────────────────────
 
@@ -194,7 +200,15 @@ export function BackupRestoreSection() {
         replaceAll,
         importPassphrase.trim() || undefined
       );
+      // Refresh every domain store so restored hosts, snippet packages, etc.
+      // appear immediately without remounting or restarting the app.
+      useHostStore.getState().refresh();
+      useKeychainStore.getState().refresh();
+      useSnippetStore.getState().refresh();
+      useTunnelStore.getState().refresh();
+      useKnownHostsStore.getState().refresh();
       useWorkspaceStore.getState().refresh();
+      void useAiStore.getState().loadProviders();
       setImportSummary(summary);
       setPendingImportJson(null);
       setImportPassphrase("");
@@ -262,6 +276,7 @@ export function BackupRestoreSection() {
           <div className="grid grid-cols-3 gap-1.5 font-mono text-[11px] text-[var(--text-secondary)]">
             <span>Hosts: {importSummary.hosts}</span>
             <span>Folders: {importSummary.folders}</span>
+            <span>Packages: {importSummary.snippet_folders ?? 0}</span>
             <span>Credentials: {importSummary.credentials}</span>
             <span>Snippets: {importSummary.snippets}</span>
             <span>Workspaces: {importSummary.workspace_presets ?? 0}</span>

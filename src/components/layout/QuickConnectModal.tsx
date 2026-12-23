@@ -1,10 +1,11 @@
 import { useState, useMemo, useEffect } from "react";
-import { Zap, Server, Plus, X, Terminal, Laptop } from "lucide-react";
+import { Zap, Server, Plus, X, Terminal, Laptop, Usb } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useHostStore } from "../../stores/useHostStore";
 import { useSessionStore, ADHOC_HOST_PREFIX } from "../../stores/useSessionStore";
 import { useVaultStore } from "../../stores/useVaultStore";
-import { Host } from "../../lib/api";
+import { Host, SerialConfig } from "../../lib/api";
+import { SerialConnectModal } from "./SerialConnectModal";
 
 // openSession is a single stable action reference; selecting it directly avoids
 // subscribing this modal to unrelated useSessionStore state changes.
@@ -50,23 +51,27 @@ export function QuickConnectModal({ isOpen, onClose, onConnect }: QuickConnectMo
   const { hosts, openCreateModal } = useHostStore();
   const openSession = useSessionStore((s) => s.openSession);
   const openLocalSession = useSessionStore((s) => s.openLocalSession);
+  const openSerialSession = useSessionStore((s) => s.openSerialSession);
   const [input, setInput] = useState("");
 
+  // Serial-port setup dialog (opened by clicking the serial entry row).
+  const [serialOpen, setSerialOpen] = useState(false);
+
   useEffect(() => {
-    if (isOpen) {
-      setInput("");
-    }
+    setSerialOpen(false);
+    if (isOpen) setInput("");
   }, [isOpen]);
 
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape" && isOpen) {
-        onClose();
+        if (serialOpen) setSerialOpen(false);
+        else onClose();
       }
     }
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, serialOpen, onClose]);
 
   const filteredHosts = useMemo(() => {
     const q = input.trim().toLowerCase();
@@ -85,6 +90,13 @@ export function QuickConnectModal({ isOpen, onClose, onConnect }: QuickConnectMo
   async function handleOpenLocalTerminal() {
     onClose();
     await openLocalSession(true);
+    onConnect?.();
+  }
+
+  async function handleOpenSerial(config: SerialConfig) {
+    setSerialOpen(false);
+    onClose();
+    await openSerialSession(config, true);
     onConnect?.();
   }
 
@@ -109,6 +121,10 @@ export function QuickConnectModal({ isOpen, onClose, onConnect }: QuickConnectMo
     const low = val.toLowerCase();
     if (["local", "terminal", "sh", "bash", "zsh", "pwsh", "cmd"].includes(low)) {
       await handleOpenLocalTerminal();
+      return;
+    }
+    if (["serial", "uart", "串口"].includes(low)) {
+      setSerialOpen(true);
       return;
     }
 
@@ -201,9 +217,10 @@ export function QuickConnectModal({ isOpen, onClose, onConnect }: QuickConnectMo
         {/* Host List */}
         <div className="max-h-80 overflow-y-auto p-1.5 space-y-1">
           {(!input.trim() ||
-            "run local terminal device shell bash zsh pwsh powershell cmd".includes(
+            "run local terminal device shell bash zsh pwsh powershell cmd serial port uart usb com tty".includes(
               input.trim().toLowerCase()
             )) && (
+            <>
             <button
               type="button"
               onClick={handleOpenLocalTerminal}
@@ -232,6 +249,37 @@ export function QuickConnectModal({ isOpen, onClose, onConnect }: QuickConnectMo
                 </span>
               </div>
             </button>
+
+            {/* Serial port: opens the setup dialog, styled like the local terminal row */}
+            <button
+              type="button"
+              onClick={() => setSerialOpen(true)}
+              className="group flex w-full items-center justify-between rounded-xl px-3 py-2 text-left hover:bg-[var(--surface-high)] transition-colors border border-[var(--primary)]/20 bg-[var(--primary)]/5"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--primary)]/15 text-[var(--primary)] shrink-0 group-hover:bg-[var(--primary)] group-hover:text-[var(--on-primary)] transition-colors">
+                  <Usb size={14} />
+                </div>
+                <div className="min-w-0">
+                  <div className="truncate text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+                    <span>{t("terminal.runSerial")}</span>
+                    <span className="rounded bg-[var(--surface-container)] px-1.5 py-0.2 font-mono text-[9px] text-[var(--primary)] border border-[var(--border)]">
+                      {t("terminal.serialBadge")}
+                    </span>
+                  </div>
+                  <div className="truncate font-mono text-[11px] text-[var(--text-muted)]">
+                    {t("terminal.serialDesc")}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="rounded bg-[var(--primary)]/15 px-2 py-1 font-mono text-[10px] font-semibold text-[var(--primary)] opacity-80 group-hover:opacity-100 transition-opacity">
+                  {t("common.connect")} ➔
+                </span>
+              </div>
+            </button>
+            </>
           )}
 
           {filteredHosts.length === 0 ? (
@@ -293,6 +341,12 @@ export function QuickConnectModal({ isOpen, onClose, onConnect }: QuickConnectMo
           <span>{t("nav.quickConnectDialog.closeShortcut")}</span>
         </div>
       </div>
+
+      <SerialConnectModal
+        isOpen={serialOpen}
+        onClose={() => setSerialOpen(false)}
+        onConnect={handleOpenSerial}
+      />
     </div>
   );
 }

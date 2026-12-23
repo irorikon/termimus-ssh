@@ -304,6 +304,7 @@ export function SyncSection() {
             {t("settings.sync.updatedSummary", {
               hosts: pullSummary.hosts,
               folders: pullSummary.folders,
+              packages: pullSummary.snippet_folders ?? 0,
               credentials: pullSummary.credentials,
               snippets: pullSummary.snippets,
             })}

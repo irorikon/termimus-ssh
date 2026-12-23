@@ -3,6 +3,7 @@ pub mod biometric;
 pub mod commands;
 pub mod db;
 pub mod pty;
+pub mod serial;
 pub mod sftp;
 pub mod ssh;
 pub mod sshkey;
@@ -12,6 +13,7 @@ pub mod vault;
 use commands::AppState;
 use db::Database;
 use pty::PtyManager;
+use serial::SerialManager;
 use sftp::SftpManager;
 use ssh::SessionManager;
 use std::sync::Arc;
@@ -27,9 +29,10 @@ pub fn run() {
     let sftp = Arc::new(SftpManager::new());
     let tunnel = Arc::new(TunnelManager::new());
     let pty = Arc::new(PtyManager::new());
+    let serial = Arc::new(SerialManager::new());
     let ai = Arc::new(ai::AiClient::new());
 
-    let state = AppState { db, vault, ssh, sftp, tunnel, pty, ai };
+    let state = AppState { db, vault, ssh, sftp, tunnel, pty, serial, ai };
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -55,6 +58,9 @@ pub fn run() {
             commands::folder_list,
             commands::folder_save,
             commands::folder_delete,
+            commands::snippet_folder_list,
+            commands::snippet_folder_save,
+            commands::snippet_folder_delete,
             commands::ssh_connect,
             commands::ssh_connect_adhoc,
             commands::ssh_write,
@@ -65,6 +71,10 @@ pub fn run() {
             commands::local_pty_write,
             commands::local_pty_resize,
             commands::local_pty_kill,
+            commands::serial_list_ports,
+            commands::serial_open,
+            commands::serial_write,
+            commands::serial_close,
             commands::key_generate,
             commands::key_derive_public,
             commands::keychain_list,
@@ -140,7 +150,11 @@ pub fn run() {
             // every live session before the process exits. Bounded by a timeout
             // so quitting never hangs on dead sockets.
             if let tauri::RunEvent::ExitRequested { .. } = event {
-                let ssh = app_handle.state::<AppState>().ssh.clone();
+                let state = app_handle.state::<AppState>();
+                let ssh = state.ssh.clone();
+                // Serial ports are plain file descriptors: release them so the
+                // device isn't left open (and the reader threads exit).
+                state.serial.close_all();
                 tauri::async_runtime::block_on(async move {
                     let _ = tokio::time::timeout(
                         std::time::Duration::from_secs(2),

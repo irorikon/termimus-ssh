@@ -111,12 +111,18 @@ export function flattenFolderTree(tree: FolderTree): { folder: Folder; depth: nu
   return out;
 }
 
-/** Number of hosts in each folder, including all of its subgroups. */
-export function countHostsRecursive(tree: FolderTree, hosts: Host[]): Map<string, number> {
+/**
+ * Number of items (hosts, snippets, …) in each folder, including all of its
+ * subgroups. An item with a missing/unknown `folder_id` counts at no folder.
+ */
+export function countItemsRecursive(
+  tree: FolderTree,
+  items: { folder_id?: string | null }[]
+): Map<string, number> {
   const direct = new Map<string, number>();
-  for (const h of hosts) {
-    if (h.folder_id && tree.byId.has(h.folder_id)) {
-      direct.set(h.folder_id, (direct.get(h.folder_id) ?? 0) + 1);
+  for (const item of items) {
+    if (item.folder_id && tree.byId.has(item.folder_id)) {
+      direct.set(item.folder_id, (direct.get(item.folder_id) ?? 0) + 1);
     }
   }
   const total = new Map<string, number>();
@@ -126,4 +132,9 @@ export function countHostsRecursive(tree: FolderTree, hosts: Host[]): Map<string
     }
   }
   return total;
+}
+
+/** Number of hosts in each folder, including all of its subgroups. */
+export function countHostsRecursive(tree: FolderTree, hosts: Host[]): Map<string, number> {
+  return countItemsRecursive(tree, hosts);
 }

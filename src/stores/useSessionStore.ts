@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { api, Host, PresetLayoutType } from "../lib/api";
+import { api, Host, PresetLayoutType, SerialConfig } from "../lib/api";
 import { buildPresetLayoutTree } from "../lib/workspaceLayout";
 import {
   PaneNode,
@@ -18,6 +18,7 @@ import {
 } from "../lib/layoutTree";
 import { disposeTerminalSession } from "../components/terminal/XtermView";
 import { lineClearSequence, resetInputTracker, markInputUnknown } from "../lib/inputTracker";
+import { isShellPromptTitle, MAX_TITLE_LENGTH } from "../lib/terminalTitle";
 
 const textEncoder = new TextEncoder();
 let cachedLocalShellName: string | null = null;
@@ -26,16 +27,30 @@ export interface SshTab {
   id: string; // session_id
   hostId: string;
   hostLabel: string;
-  /** Title set by the program running in the terminal (OSC 0/2). Absent when no title is set. */
+  /** Title a program set with OSC 0/2. Absent when no title is set, or when the
+   * title is only the shell's own prompt title (`user@host: cwd`). */
   oscTitle?: string;
   hostAddress: string;
   connected: boolean;
   connecting: boolean;
   error?: string;
   isLocal?: boolean;
+  /** Serial-port session (`serial-*` id); `serialConfig` holds the port + line settings. */
+  isSerial?: boolean;
+  serialConfig?: SerialConfig;
   /** Set for a Quick Connect session to a host that is not saved: there is
    * no host record to look up, so the tab carries where to connect. */
   adhoc?: AdhocTarget;
+}
+
+/** Picks the backend write command for a session: serial port, local PTY, or SSH. */
+export function sessionWriteTarget(
+  tab: Pick<SshTab, "isSerial" | "isLocal"> | undefined,
+  sessionId: string
+): (sessionId: string, data: number[]) => Promise<void> {
+  if (tab?.isSerial || sessionId.startsWith("serial-")) return api.writeSerial;
+  if (tab?.isLocal || sessionId.startsWith("local-")) return api.writeLocalPty;
+  return api.writeSsh;
 }
 
 /** Id prefix Quick Connect gives to a host that is not saved. */
@@ -96,6 +111,7 @@ interface SessionState {
   // Session lifecycle
   openSession: (host: Host, newGroup?: boolean) => Promise<string>;
   openLocalSession: (newGroup?: boolean) => Promise<string>;
+  openSerialSession: (config: SerialConfig, newGroup?: boolean) => Promise<string>;
   openLocalSessionInSplit: (
     targetPaneId: string,
     direction: SplitDirection,
@@ -137,9 +153,15 @@ interface SessionState {
    * `# request` that produced the command) can't turn it into a comment.
    */
   writeCommandToSession: (sessionId: string, text: string, execute: boolean) => Promise<boolean>;
+  /**
+   * Sends a snippet to the active terminal(s). With `execute = false` the
+   * command is only typed into the shell's input line (terminal "paste") —
+   * no trailing Enter is sent, so the user can review it before running.
+   */
   sendSnippetToTerminals: (
     text: string,
-    targetMode?: "auto" | "broadcast" | "single"
+    targetMode?: "auto" | "broadcast" | "single",
+    execute?: boolean
   ) => Promise<{ ok: boolean; count: number; targets: string[] }>;
 
   // Pane & Split layout operations
@@ -390,6 +412,70 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
     return sessionId;
   },
+  openSerialSession: async (config, newGroup = true) => {
+    const sessionId = `serial-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+    const portLabel = config.portName.split("/").pop() || config.portName;
+    const newTab: SshTab = {
+      id: sessionId,
+      hostId: "serial",
+      hostLabel: `Serial (${portLabel})`,
+      hostAddress: `${config.portName} · ${config.baudRate} ${config.dataBits}${config.parity[0].toUpperCase()}${config.stopBits}`,
+      connected: false,
+      connecting: true,
+      isSerial: true,
+      serialConfig: config,
+    };
+
+    set((state) => {
+      // Like hosts and the local terminal, a serial connection opens in its
+      // own tab group so it never replaces the session the user is viewing.
+      if (newGroup || state.groups.length === 0 || !state.activeGroupId) {
+        const initial = createInitialLayout(sessionId);
+        const newGroupObj: TerminalGroup = {
+          id: generateGroupId(),
+          rootPane: initial,
+          label: `Serial: ${portLabel}`,
+        };
+
+        return {
+          tabs: [...state.tabs, newTab],
+          activeTabId: sessionId,
+          groups: [...state.groups, newGroupObj],
+          activeGroupId: newGroupObj.id,
+          rootPane: initial,
+          activePaneId: initial.id,
+          maximizedPaneId: null,
+        };
+      }
+
+      const currentGroup =
+        state.groups.find((g) => g.id === state.activeGroupId) || state.groups[0];
+
+      const currentActivePane =
+        (state.activePaneId && findPaneById(currentGroup.rootPane, state.activePaneId)) ||
+        getAllLeafPanes(currentGroup.rootPane)[0];
+
+      const targetPaneId = currentActivePane ? currentActivePane.id : currentGroup.rootPane.id;
+      const updatedRoot = moveTabToPane(currentGroup.rootPane, targetPaneId, sessionId);
+
+      const updatedGroups = state.groups.map((g) =>
+        g.id === currentGroup.id ? { ...g, rootPane: updatedRoot } : g
+      );
+
+      return {
+        tabs: [...state.tabs, newTab],
+        activeTabId: sessionId,
+        groups: updatedGroups,
+        activeGroupId: currentGroup.id,
+        rootPane: updatedRoot,
+        activePaneId: targetPaneId,
+      };
+    });
+
+    return sessionId;
+  },
+
+
 
   openLocalSessionInSplit: (
     targetPaneId: string,
@@ -548,7 +634,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     // 2. Disconnect SSH / Local backend
     const tabToClose = get().tabs.find((t) => t.id === sessionId);
     try {
-      if (tabToClose?.isLocal) {
+      if (tabToClose?.isSerial) {
+        await api.closeSerial(sessionId);
+      } else if (tabToClose?.isLocal) {
         await api.killLocalPty(sessionId);
       } else {
         await api.disconnectSsh(sessionId);
@@ -868,7 +956,14 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
 
   setSessionTitle: (sessionId: string, title: string) => {
-    const next = title.trim() ? title.trim() : undefined;
+    const trimmed = title.trim();
+    // Shells re-emit `user@host: cwd` on every prompt (see isShellPromptTitle);
+    // that only repeats the host name, so it counts as "no title set" and the
+    // tab keeps its host/workspace label instead of turning into a host name.
+    const next =
+      trimmed && !isShellPromptTitle(trimmed)
+        ? trimmed.slice(0, MAX_TITLE_LENGTH)
+        : undefined;
     set((state) => {
       const tab = state.tabs.find((t) => t.id === sessionId);
       // Skip the update when the title is unchanged so a program that
@@ -938,7 +1033,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     await Promise.all(
       targetSessionIds.map((sid) => {
         const targetTab = tabs.find((t) => t.id === sid);
-        const writeFn = targetTab?.isLocal ? api.writeLocalPty : api.writeSsh;
+        const writeFn = sessionWriteTarget(targetTab, sid);
         // Executed with Enter: the shell starts a fresh line.
         resetInputTracker(sid);
         return writeFn(sid, bytes).catch((e) => console.error("write broadcast failed:", e));
@@ -955,7 +1050,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const command = text.replace(/[\r\n]+$/, "");
     const payload = lineClearSequence(sessionId) + command + (execute ? "\n" : "");
     const bytes = Array.from(textEncoder.encode(payload));
-    const writeFn = tab.isLocal || sessionId.startsWith("local-") ? api.writeLocalPty : api.writeSsh;
+    const writeFn = sessionWriteTarget(tab, sessionId);
     try {
       await writeFn(sessionId, bytes);
       if (execute) resetInputTracker(sessionId);
@@ -970,7 +1065,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
   sendSnippetToTerminals: async (
     text: string,
-    targetMode: "auto" | "broadcast" | "single" = "auto"
+    targetMode: "auto" | "broadcast" | "single" = "auto",
+    execute = true
   ) => {
     const { activeTabId, tabs, activeGroupId, groups, getBroadcastTargetSessionIds } = get();
     const activeTab = tabs.find((t) => t.id === activeTabId);
@@ -978,7 +1074,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       return { ok: false, count: 0, targets: [] };
     }
 
-    const payload = text.endsWith("\n") ? text : `${text}\n`;
+    // Without Enter the trailing newline is dropped so the pasted command
+    // stays on the input line instead of submitting an empty command.
+    const payload = execute
+      ? text.endsWith("\n")
+        ? text
+        : `${text}\n`
+      : text.replace(/[\r\n]+$/, "");
     const bytes = Array.from(textEncoder.encode(payload));
 
     let targetSessionIds: string[] = [];
@@ -1006,9 +1108,14 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     await Promise.all(
       targetSessionIds.map((sid) => {
         const targetTab = tabs.find((t) => t.id === sid);
-        const writeFn = targetTab?.isLocal ? api.writeLocalPty : api.writeSsh;
-        // Executed with Enter: the shell starts a fresh line.
-        resetInputTracker(sid);
+        const writeFn = sessionWriteTarget(targetTab, sid);
+        if (execute) {
+          // Executed with Enter: the shell starts a fresh line.
+          resetInputTracker(sid);
+        } else {
+          // Text left on the input line (unknown content).
+          markInputUnknown(sid);
+        }
         return writeFn(sid, bytes).catch((e) => console.error("write snippet failed:", e));
       })
     );

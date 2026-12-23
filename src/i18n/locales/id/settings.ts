@@ -135,7 +135,7 @@ export const settingsId: typeof settingsEn = {
       "Saat aktif, teks yang dipilih otomatis disalin ke clipboard dan klik kanan menempelkannya. Saat nonaktif, klik kanan membuka menu konteks.",
     oscTitleAsTabNameTitle: "Gunakan Judul dari Terminal sebagai Nama Tab",
     oscTitleAsTabNameDesc:
-      "Saat aktif, judul yang diatur program (OSC 0/2) menggantikan label tab. Saat nonaktif, tab tetap menampilkan nama host dan judul program muncul di header panel dan tooltip tab.",
+      "Saat aktif, judul yang diatur program (OSC 0/2) menggantikan label tab. Judul bawaan shell (user@host: folder) diabaikan, jadi tab tetap menampilkan nama host untuknya. Saat nonaktif, tab tetap menampilkan nama host dan judul program muncul di header panel dan tooltip tab.",
   },
   sync: {
     title: "Relay Sinkronisasi Mandiri",
@@ -150,7 +150,7 @@ export const settingsId: typeof settingsEn = {
     lastSyncTime: "Terakhir disinkronkan: {{time}}",
     uploadSuccess: "Database berhasil diunggah ke server sinkronisasi! Revisi #{{rev}}.",
     syncedSuccess: "Berhasil disinkronkan dari server!",
-    updatedSummary: "Diperbarui: {{hosts}} host, {{folders}} grup, {{credentials}} kredensial, {{snippets}} cuplikan.",
+    updatedSummary: "Diperbarui: {{hosts}} host, {{folders}} grup, {{packages}} paket cuplikan, {{credentials}} kredensial, {{snippets}} cuplikan.",
     serverDetailsTitle: "Detail Koneksi Server",
     serverDetailsDesc: "Hubungkan Termimus ke server Docker atau VPS relay mandiri Anda sendiri.",
     serverUrlField: "URL Server *",

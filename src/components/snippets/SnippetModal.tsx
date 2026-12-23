@@ -1,20 +1,41 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { X, Terminal, Lock, Eye, EyeOff } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useSnippetStore } from "../../stores/useSnippetStore";
 import { SnippetInput } from "../../lib/api";
+import { CustomSelect } from "../ui/CustomSelect";
+import { buildFolderTree, flattenFolderTree } from "../../lib/folderTree";
 
 export function SnippetModal() {
   const { t } = useTranslation();
-  const { isModalOpen, editingSnippet, closeModal, saveSnippet } = useSnippetStore();
+  const {
+    isModalOpen,
+    editingSnippet,
+    folders,
+    selectedFolderId,
+    closeModal,
+    saveSnippet,
+  } = useSnippetStore();
 
   const [title, setTitle] = useState("");
   const [command, setCommand] = useState("");
   const [tagInput, setTagInput] = useState("");
+  const [folderId, setFolderId] = useState("");
   const [isSecret, setIsSecret] = useState(false);
   const [showCommandText, setShowCommandText] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const folderOptions = useMemo(() => {
+    const tree = buildFolderTree(folders);
+    return [
+      { value: "", label: t("snippets.modal.folderNone") },
+      ...flattenFolderTree(tree).map(({ folder, depth }) => ({
+        value: folder.id,
+        label: `${"\u2003".repeat(depth)}${depth > 0 ? "└ " : ""}${folder.name}`,
+      })),
+    ];
+  }, [folders, t]);
 
   useEffect(() => {
     if (editingSnippet) {
@@ -25,15 +46,28 @@ export function SnippetModal() {
       setShowCommandText(!isSec);
       const cleanTags = editingSnippet.tags.filter((t) => t.toLowerCase() !== "secret");
       setTagInput(cleanTags.join(", "));
+      // Unknown folder (deleted elsewhere) counts as top level.
+      const fid = editingSnippet.folder_id ?? "";
+      setFolderId(fid && folders.some((f) => f.id === fid) ? fid : "");
     } else {
       setTitle("");
       setCommand("");
       setTagInput("");
+      // New snippets start in the folder currently opened in the browser.
+      setFolderId(selectedFolderId ?? "");
       setIsSecret(false);
       setShowCommandText(true);
     }
     setError(null);
+    // `folders` deliberately omitted: a background refresh while the modal is
+    // open should not overwrite the folder the user picked (stale ids are
+    // cleared by the effect below instead).
   }, [editingSnippet, isModalOpen]);
+
+  // Fall back to top level if the selected folder disappears while open.
+  useEffect(() => {
+    if (folderId && !folders.some((f) => f.id === folderId)) setFolderId("");
+  }, [folders, folderId]);
 
   if (!isModalOpen) return null;
 
@@ -61,8 +95,11 @@ export function SnippetModal() {
 
     const input: SnippetInput = {
       title: title.trim(),
-      command: command.trim(),
+      // Normalized (leading whitespace stripped, trailing spaces/tabs collapsed)
+      // by the snippet store on save.
+      command,
       tags,
+      folder_id: folderId || null,
     };
 
     setSubmitting(true);
@@ -78,24 +115,24 @@ export function SnippetModal() {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-      <div className="w-full max-w-lg rounded-xl border border-[var(--border)] bg-[var(--card)] p-6 shadow-2xl">
+      <div className="w-full max-w-lg rounded-xl border border-[var(--border)] bg-[var(--surface-low)] p-5 shadow-2xl">
         <div className="mb-4 flex items-center justify-between border-b border-[var(--border)] pb-3">
           <div className="flex items-center gap-2">
-            <Terminal size={18} className="text-[var(--accent)]" />
-            <h2 className="text-base font-semibold text-[var(--text-primary)]">
+            <Terminal size={17} className="text-[var(--primary)]" />
+            <h2 className="text-sm font-semibold text-[var(--text-primary)]">
               {editingSnippet ? t("snippets.modal.titleEdit") : t("snippets.modal.titleNew")}
             </h2>
           </div>
           <button
             onClick={closeModal}
-            className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--border)] hover:text-white cursor-pointer"
+            className="rounded-lg p-1.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-high)] hover:text-[var(--text-primary)] cursor-pointer"
           >
-            <X size={18} />
+            <X size={16} />
           </button>
         </div>
 
         {error && (
-          <div className="mb-4 rounded-md border border-[var(--danger)]/30 bg-[var(--danger)]/10 p-2.5 text-xs text-[var(--danger)]">
+          <div className="mb-3 rounded-md border border-[var(--danger)]/30 bg-[var(--danger)]/10 p-2 text-xs text-[var(--danger)]">
             {error}
           </div>
         )}
@@ -103,7 +140,7 @@ export function SnippetModal() {
         <form onSubmit={handleSubmit} className="space-y-4 text-xs">
           {/* Snippet Type Selector: Standard vs Secret */}
           <div>
-            <label className="mb-1.5 block font-medium text-[var(--text-muted)]">
+            <label className="mb-1.5 block text-xs font-medium text-[var(--text-muted)]">
               {t("snippets.modal.typeField")}
             </label>
             <div className="grid grid-cols-2 gap-2">
@@ -113,16 +150,21 @@ export function SnippetModal() {
                   setIsSecret(false);
                   setShowCommandText(true);
                 }}
-                className={`flex items-center gap-2 rounded-lg border p-2.5 text-left transition-all cursor-pointer ${
+                className={`flex items-center gap-2 rounded-lg border p-2 text-left transition-colors cursor-pointer ${
                   !isSecret
-                    ? "border-[var(--primary)] bg-[var(--primary)]/10 text-[var(--primary)] shadow-xs"
-                    : "border-[var(--border)] bg-[var(--surface-container)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    ? "border-[var(--primary)]/60 bg-[var(--primary)]/10"
+                    : "border-[var(--border)] bg-[var(--surface-container)] hover:border-[var(--border-subtle)] hover:bg-[var(--surface-high)]"
                 }`}
               >
-                <Terminal size={16} className={!isSecret ? "text-[var(--primary)]" : "text-[var(--text-muted)]"} />
-                <div>
-                  <p className="font-semibold text-xs leading-none">{t("snippets.modal.typeStandard")}</p>
-                  <p className="text-[10px] text-[var(--text-muted)] mt-1">{t("snippets.modal.typeStandardDesc")}</p>
+                <Terminal
+                  size={15}
+                  className={`shrink-0 ${!isSecret ? "text-[var(--primary)]" : "text-[var(--text-muted)]"}`}
+                />
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold leading-none text-[var(--text-primary)]">
+                    {t("snippets.modal.typeStandard")}
+                  </p>
+                  <p className="mt-1 text-[10px] text-[var(--text-muted)]">{t("snippets.modal.typeStandardDesc")}</p>
                 </div>
               </button>
 
@@ -132,23 +174,28 @@ export function SnippetModal() {
                   setIsSecret(true);
                   setShowCommandText(false);
                 }}
-                className={`flex items-center gap-2 rounded-lg border p-2.5 text-left transition-all cursor-pointer ${
+                className={`flex items-center gap-2 rounded-lg border p-2 text-left transition-colors cursor-pointer ${
                   isSecret
-                    ? "border-[var(--warning)] bg-[var(--warning)]/15 text-[var(--warning)] shadow-xs"
-                    : "border-[var(--border)] bg-[var(--surface-container)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    ? "border-[var(--warning)]/50 bg-[var(--warning)]/10"
+                    : "border-[var(--border)] bg-[var(--surface-container)] hover:border-[var(--border-subtle)] hover:bg-[var(--surface-high)]"
                 }`}
               >
-                <Lock size={16} className={isSecret ? "text-[var(--warning)]" : "text-[var(--text-muted)]"} />
-                <div>
-                  <p className="font-semibold text-xs leading-none">{t("snippets.modal.typeSecret")}</p>
-                  <p className="text-[10px] text-[var(--text-muted)] mt-1">{t("snippets.modal.typeSecretDesc")}</p>
+                <Lock
+                  size={15}
+                  className={`shrink-0 ${isSecret ? "text-[var(--warning)]" : "text-[var(--text-muted)]"}`}
+                />
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold leading-none text-[var(--text-primary)]">
+                    {t("snippets.modal.typeSecret")}
+                  </p>
+                  <p className="mt-1 text-[10px] text-[var(--text-muted)]">{t("snippets.modal.typeSecretDesc")}</p>
                 </div>
               </button>
             </div>
           </div>
 
           <div>
-            <label className="mb-1 block font-medium text-[var(--text-muted)]">
+            <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
               {t("snippets.modal.titleField")}
             </label>
             <input
@@ -157,13 +204,13 @@ export function SnippetModal() {
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder={t("snippets.modal.titlePlaceholder")}
-              className="w-full rounded-md border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/50 focus:border-[var(--accent)] focus:outline-none"
+              className="w-full rounded-md border border-[var(--border)] bg-[var(--canvas)] px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/50 transition-colors focus:border-[var(--primary)] focus:outline-none"
             />
           </div>
 
           <div>
             <div className="flex items-center justify-between mb-1">
-              <label className="font-medium text-[var(--text-muted)]">
+              <label className="text-xs font-medium text-[var(--text-muted)]">
                 {isSecret ? t("snippets.modal.commandSecretField") : t("snippets.modal.commandField")}
               </label>
               {isSecret && (
@@ -192,7 +239,7 @@ export function SnippetModal() {
                   WebkitTextSecurity: isSecret && !showCommandText ? "disc" : "none",
                 } as React.CSSProperties
               }
-              className="w-full font-mono rounded-md border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/50 focus:border-[var(--accent)] focus:outline-none"
+              className="w-full font-mono rounded-md border border-[var(--border)] bg-[var(--canvas)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/50 transition-colors focus:border-[var(--primary)] focus:outline-none"
             />
             {isSecret && (
               <p className="mt-1 text-[10px] text-[var(--text-muted)]">
@@ -202,7 +249,7 @@ export function SnippetModal() {
           </div>
 
           <div>
-            <label className="mb-1 block font-medium text-[var(--text-muted)]">
+            <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
               {t("snippets.modal.tagsField")}
             </label>
             <input
@@ -210,22 +257,35 @@ export function SnippetModal() {
               value={tagInput}
               onChange={(e) => setTagInput(e.target.value)}
               placeholder={t("snippets.modal.tagsPlaceholder")}
-              className="w-full rounded-md border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/50 focus:border-[var(--accent)] focus:outline-none"
+              className="w-full rounded-md border border-[var(--border)] bg-[var(--canvas)] px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/50 transition-colors focus:border-[var(--primary)] focus:outline-none"
             />
           </div>
 
-          <div className="flex justify-end gap-2 pt-3 border-t border-[var(--border)]">
+          <div>
+            <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
+              {t("snippets.modal.folderField")}
+            </label>
+            <CustomSelect
+              field
+              value={folderId}
+              onChange={setFolderId}
+              options={folderOptions}
+              searchable={folderOptions.length > 8}
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 border-t border-[var(--border)] pt-3">
             <button
               type="button"
               onClick={closeModal}
-              className="rounded-md px-4 py-2 text-sm text-[var(--text-muted)] hover:bg-[var(--border)] hover:text-white cursor-pointer"
+              className="rounded-md px-3.5 py-1.5 text-xs text-[var(--text-muted)] hover:bg-[var(--border)] hover:text-white cursor-pointer"
             >
               {t("common.cancel")}
             </button>
             <button
               type="submit"
               disabled={submitting}
-              className="rounded-md bg-[var(--accent)] px-4 py-2 text-sm font-medium text-white transition hover:bg-[var(--accent-hover)] disabled:opacity-50 cursor-pointer"
+              className="rounded-md bg-[var(--primary)] px-3.5 py-1.5 text-xs font-semibold text-[var(--on-primary)] transition hover:bg-[var(--primary-hover)] disabled:opacity-50 cursor-pointer"
             >
               {submitting ? t("snippets.modal.saving") : editingSnippet ? t("snippets.modal.updateButton") : t("snippets.modal.saveButton")}
             </button>

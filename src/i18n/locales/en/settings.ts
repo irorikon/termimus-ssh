@@ -133,7 +133,7 @@ export const settingsEn = {
       "When on, selecting text copies it to the clipboard automatically and right-clicking pastes it. When off, right-click opens the context menu instead.",
     oscTitleAsTabNameTitle: "Use Terminal-Set Title as Tab Name",
     oscTitleAsTabNameDesc:
-      "When on, the title a program sets (OSC 0/2) replaces the tab label. When off, tabs keep the host name and the program title shows in the pane header and the tab tooltip instead.",
+      "When on, a title a program sets (OSC 0/2) replaces the tab label. The shell's own prompt title (user@host: folder) is ignored, so tabs keep the host name for it. When off, tabs keep the host name and the program title shows in the pane header and the tab tooltip instead.",
   },
   sync: {
     title: "Self-Hosted Sync Relay",
@@ -148,7 +148,7 @@ export const settingsEn = {
     lastSyncTime: "Last sync: {{time}}",
     uploadSuccess: "Database successfully uploaded to sync server! Revision #{{rev}}.",
     syncedSuccess: "Synced from server successfully!",
-    updatedSummary: "Updated: {{hosts}} hosts, {{folders}} folders, {{credentials}} credentials, {{snippets}} snippets.",
+    updatedSummary: "Updated: {{hosts}} hosts, {{folders}} folders, {{packages}} snippet packages, {{credentials}} credentials, {{snippets}} snippets.",
     serverDetailsTitle: "Server Connection Details",
     serverDetailsDesc: "Connect Termimus to your own self-hosted Docker container or VPS relay.",
     serverUrlField: "Server URL *",

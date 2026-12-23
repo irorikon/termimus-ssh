@@ -1,6 +1,7 @@
 use crate::db::models::{Folder, Host, HostInput, Credential, KeychainItem, KeychainKeyInput, KeychainIdentityInput, PortForwardRule, PortForwardInput, ForwardType, Snippet, SnippetInput, KnownHost, BackupBundle, EncryptedBackupEnvelope, ImportSummary, WorkspacePreset, WorkspacePresetInput, AiProvider, AiProviderInput};
 use crate::db::Database;
 use crate::pty::PtyManager;
+use crate::serial::SerialManager;
 use crate::sftp::{self, FileEntry, SftpManager};
 use crate::ssh::{SessionManager, SshAuth};
 use crate::tunnel::TunnelManager;
@@ -21,6 +22,7 @@ pub struct AppState {
     pub sftp: Arc<SftpManager>,
     pub tunnel: Arc<TunnelManager>,
     pub pty: Arc<PtyManager>,
+    pub serial: Arc<SerialManager>,
     pub ai: Arc<AiClient>,
 }
 
@@ -515,6 +517,46 @@ pub fn folder_delete(state: State<AppState>, id: String) -> Result<(), String> {
     state.db.delete_folder(&id).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+pub fn snippet_folder_list(state: State<AppState>) -> Result<Vec<Folder>, String> {
+    state.db.list_snippet_folders().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn snippet_folder_save(
+    state: State<AppState>,
+    name: String,
+    parent_id: Option<String>,
+    id: Option<String>,
+) -> Result<Folder, String> {
+    let parent_id = parent_id.filter(|p| !p.is_empty());
+    if let Some(pid) = &parent_id {
+        state.db.validate_snippet_folder_parent(id.as_deref(), pid)?;
+    }
+    let now = Utc::now().to_rfc3339();
+    let (id, created_at) = if let Some(fid) = id {
+        let existing = state.db.get_snippet_folder(&fid).map_err(|e| e.to_string())?;
+        let cat = existing.map(|f| f.created_at).unwrap_or_else(|| now.clone());
+        (fid, cat)
+    } else {
+        (Uuid::new_v4().to_string(), now.clone())
+    };
+    let folder = Folder {
+        id,
+        name,
+        parent_id,
+        created_at,
+        updated_at: now,
+    };
+    state.db.save_snippet_folder(&folder).map_err(|e| e.to_string())?;
+    Ok(folder)
+}
+
+#[tauri::command]
+pub fn snippet_folder_delete(state: State<AppState>, id: String) -> Result<(), String> {
+    state.db.delete_snippet_folder(&id).map_err(|e| e.to_string())
+}
+
 fn resolve_host_auth(state: &AppState, host: &Host) -> Result<SshAuth, String> {
     match host.auth_method.as_str() {
         "password" => {
@@ -756,6 +798,57 @@ pub async fn local_pty_kill(
     session_id: String,
 ) -> Result<(), String> {
     state.pty.kill(&session_id).await
+}
+
+// ================= SERIAL PORT COMMANDS =================
+
+#[tauri::command]
+pub fn serial_list_ports() -> Vec<String> {
+    crate::serial::list_available_ports()
+}
+
+#[tauri::command]
+pub async fn serial_open(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    session_id: String,
+    port_name: String,
+    baud_rate: u32,
+    data_bits: Option<u8>,
+    parity: Option<String>,
+    stop_bits: Option<u8>,
+    flow_control: Option<String>,
+) -> Result<(), String> {
+    state
+        .serial
+        .open(
+            app,
+            session_id,
+            port_name,
+            baud_rate,
+            data_bits,
+            parity,
+            stop_bits,
+            flow_control,
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn serial_write(
+    state: State<'_, AppState>,
+    session_id: String,
+    data: Vec<u8>,
+) -> Result<(), String> {
+    state.serial.write(&session_id, &data)
+}
+
+#[tauri::command]
+pub async fn serial_close(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<(), String> {
+    state.serial.close(&session_id)
 }
 
 // ================= SSH KEY COMMANDS =================
@@ -1456,9 +1549,16 @@ pub fn snippet_save(
         .into_iter()
         .find(|s| s.id == id);
     let created_at = existing.map(|s| s.created_at).unwrap_or(now.clone());
+    let folder_id = input.folder_id.filter(|f| !f.is_empty());
+    if let Some(fid) = &folder_id {
+        if state.db.get_snippet_folder(fid).map_err(|e| e.to_string())?.is_none() {
+            return Err("Snippet group not found".into());
+        }
+    }
 
     let snippet = Snippet {
         id,
+        folder_id,
         title: input.title,
         command: input.command,
         tags: input.tags,

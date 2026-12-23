@@ -214,6 +214,10 @@ pub struct PortForwardInput {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Snippet {
     pub id: String,
+    /// Group the snippet belongs to (`snippet_folders.id`), or `None` for the
+    /// top level. Optional so backups written before folders existed still load.
+    #[serde(default)]
+    pub folder_id: Option<String>,
     pub title: String,
     pub command: String,
     pub tags: Vec<String>,
@@ -226,6 +230,8 @@ pub struct SnippetInput {
     pub title: String,
     pub command: String,
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub folder_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -313,6 +319,10 @@ pub struct BackupBundle {
     pub vault_verifier_ciphertext: Option<Vec<u8>>,
     pub vault_verifier_nonce: Option<Vec<u8>>,
     pub folders: Vec<Folder>,
+    /// Folder/package grouping for snippets. Defaults to empty so bundles and
+    /// sync snapshots from older versions (which have no snippet folders) load.
+    #[serde(default)]
+    pub snippet_folders: Vec<Folder>,
     pub credentials: Vec<Credential>,
     pub hosts: Vec<Host>,
     pub port_forwards: Vec<PortForwardRule>,
@@ -329,6 +339,9 @@ pub struct BackupBundle {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImportSummary {
     pub folders: usize,
+    /// Snippet packages (snippet folders) imported.
+    #[serde(default)]
+    pub snippet_folders: usize,
     pub credentials: usize,
     pub hosts: usize,
     pub port_forwards: usize,

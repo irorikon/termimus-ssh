@@ -5934,7 +5934,7 @@ dependencies = [
 
 [[package]]
 name = "termimus"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "aes-gcm 0.10.3",
  "anyhow",
@@ -5957,6 +5957,7 @@ dependencies = [
  "russh-sftp",
  "serde",
  "serde_json",
+ "serial",
  "socket2",
  "tauri",
  "tauri-build",

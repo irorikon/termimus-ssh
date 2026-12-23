@@ -17,16 +17,27 @@ import {
   Check,
   XCircle,
   Tag,
+  FolderPlus,
+  FolderOpen,
 } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { useSnippetStore } from "../../stores/useSnippetStore";
 import { useSessionStore } from "../../stores/useSessionStore";
 import { useConfirmStore } from "../../stores/useConfirmStore";
-import { Snippet } from "../../lib/api";
+import { Host, Snippet } from "../../lib/api";
 import { copyText } from "../../lib/clipboard";
+import { buildFolderTree } from "../../lib/folderTree";
+import { SnippetFolderBrowser } from "./SnippetFolderBrowser";
+import { SnippetFolderModal } from "./SnippetFolderModal";
+import {
+  SnippetRunMenu,
+  anchorFromEvent,
+  useSnippetRunner,
+  type RunAnchor,
+} from "./SnippetRunMenu";
 
 type Toast = { kind: "success" | "error"; message: string };
-type RunFeedback = { id: string; ok: boolean };
+type RunFeedback = { id: string; status: "connecting" | "sent" | "failed" };
 
 const MENU_ITEM =
   "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 transition-colors cursor-pointer";
@@ -38,34 +49,41 @@ export function SnippetView() {
   const { t } = useTranslation();
   const {
     snippets,
+    folders,
+    selectedFolderId,
     isLoading,
     error,
     refresh,
     deleteSnippet,
     openCreateModal,
     openEditModal,
+    openCreateFolderModal,
   } = useSnippetStore(
     useShallow((s) => ({
       snippets: s.snippets,
+      folders: s.folders,
+      selectedFolderId: s.selectedFolderId,
       isLoading: s.isLoading,
       error: s.error,
       refresh: s.refresh,
       deleteSnippet: s.deleteSnippet,
       openCreateModal: s.openCreateModal,
       openEditModal: s.openEditModal,
+      openCreateFolderModal: s.openCreateFolderModal,
     }))
   );
-  const { tabs, activeTabId, sendTextToActiveSession } = useSessionStore(
+  const { tabs, activeTabId } = useSessionStore(
     useShallow((s) => ({
       tabs: s.tabs,
       activeTabId: s.activeTabId,
-      sendTextToActiveSession: s.sendTextToActiveSession,
     }))
   );
+  const { runInSession, runOnHost } = useSnippetRunner();
 
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [runFeedback, setRunFeedback] = useState<RunFeedback | null>(null);
+  const [runMenu, setRunMenu] = useState<{ snippet: Snippet; anchor: RunAnchor } | null>(null);
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
@@ -128,10 +146,30 @@ export function SnippetView() {
   const activeTab = tabs.find((tab) => tab.id === activeTabId);
   const hasActiveTerminal = Boolean(activeTab?.connected);
 
+  // Folder scope: browsing a folder lists its direct snippets (like the host
+  // list); while searching, its whole subtree is included so matches in
+  // subfolders aren't hidden. At the top level only snippets outside any
+  // package are listed — snippets assigned to a package live inside it — but
+  // a search from the top level still covers every package.
+  const folderTree = useMemo(() => buildFolderTree(folders), [folders]);
+  const activeFolder = selectedFolderId ? folderTree.byId.get(selectedFolderId) : undefined;
+  const hasSearchQuery = searchQuery.trim().length > 0;
+  const scopedSnippets = useMemo(() => {
+    if (!selectedFolderId) {
+      if (hasSearchQuery) return snippets;
+      return snippets.filter((s) => !s.folder_id || !folderTree.byId.has(s.folder_id));
+    }
+    if (hasSearchQuery) {
+      const ids = folderTree.descendantIds(selectedFolderId);
+      return snippets.filter((s) => s.folder_id != null && ids.has(s.folder_id));
+    }
+    return snippets.filter((s) => s.folder_id === selectedFolderId);
+  }, [snippets, selectedFolderId, folderTree, hasSearchQuery]);
+
   // Unique tags with usage counts (the "secret" system tag is shown as a badge instead).
   const allTags = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const s of snippets) {
+    for (const s of scopedSnippets) {
       for (const tag of s.tags) {
         if (tag.toLowerCase() === "secret") continue;
         counts.set(tag, (counts.get(tag) ?? 0) + 1);
@@ -140,7 +178,7 @@ export function SnippetView() {
     return Array.from(counts, ([tag, count]) => ({ tag, count })).sort((a, b) =>
       a.tag.localeCompare(b.tag, undefined, { sensitivity: "base" })
     );
-  }, [snippets]);
+  }, [scopedSnippets]);
 
   // Drop the filter if its tag no longer exists (snippet edited/deleted).
   useEffect(() => {
@@ -149,7 +187,7 @@ export function SnippetView() {
 
   const query = searchQuery.trim().toLowerCase();
   const filteredSnippets = useMemo(() => {
-    const byTag = selectedTag ? snippets.filter((s) => s.tags.includes(selectedTag)) : snippets;
+    const byTag = selectedTag ? scopedSnippets.filter((s) => s.tags.includes(selectedTag)) : scopedSnippets;
     if (!query) return byTag;
     return byTag.filter(
       (s) =>
@@ -158,19 +196,61 @@ export function SnippetView() {
         (!isSecretSnippet(s) && s.command.toLowerCase().includes(query)) ||
         s.tags.some((tag) => tag.toLowerCase().includes(query))
     );
-  }, [snippets, query, selectedTag]);
+  }, [scopedSnippets, query, selectedTag]);
 
-  const handleRun = useCallback(
-    async (snippetId: string, command: string) => {
-      const ok = await sendTextToActiveSession(command);
-      setRunFeedback({ id: snippetId, ok });
-      if (runTimer.current) clearTimeout(runTimer.current);
-      runTimer.current = setTimeout(
-        () => setRunFeedback((prev) => (prev?.id === snippetId ? null : prev)),
-        2000
-      );
+  // Opened a folder that holds no snippets at all (empty or only subfolders).
+  const isEmptyFolder = Boolean(activeFolder) && scopedSnippets.length === 0;
+  // Top level with every snippet packaged away and no active search/tag: the
+  // package cards above are the content, so no empty-state placeholder is shown.
+  const isEmptyRoot =
+    !selectedFolderId && scopedSnippets.length === 0 && !hasSearchQuery && !selectedTag;
+
+  const clearRunFeedbackLater = useCallback((snippetId: string) => {
+    if (runTimer.current) clearTimeout(runTimer.current);
+    runTimer.current = setTimeout(
+      () =>
+        setRunFeedback((prev) =>
+          prev?.id === snippetId && prev.status !== "connecting" ? null : prev
+        ),
+      2000
+    );
+  }, []);
+
+  // The Run button opens a target picker (running session or saved host)
+  // instead of firing at the focused terminal directly.
+  const openRunMenu = useCallback((snippet: Snippet, anchor: RunAnchor) => {
+    setRunMenu({ snippet, anchor });
+  }, []);
+
+  const handlePickSession = useCallback(
+    async (sessionId: string, snippet: Snippet) => {
+      const ok = await runInSession(sessionId, snippet.command);
+      setRunFeedback({ id: snippet.id, status: ok ? "sent" : "failed" });
+      clearRunFeedbackLater(snippet.id);
     },
-    [sendTextToActiveSession]
+    [runInSession, clearRunFeedbackLater]
+  );
+
+  const handlePickHost = useCallback(
+    async (host: Host, snippet: Snippet) => {
+      setRunFeedback({ id: snippet.id, status: "connecting" });
+      const result = await runOnHost(host, snippet.command);
+      if (result === "locked") {
+        setRunFeedback((prev) => (prev?.id === snippet.id ? null : prev));
+        return;
+      }
+      if (result === "connect_failed") {
+        showToast({
+          kind: "error",
+          message: t("snippets.runPicker.connectFailed", { host: host.label }),
+        });
+      } else if (result === "send_failed") {
+        showToast({ kind: "error", message: t("snippets.sidebar.sendFailed") });
+      }
+      setRunFeedback({ id: snippet.id, status: result === "sent" ? "sent" : "failed" });
+      clearRunFeedbackLater(snippet.id);
+    },
+    [runOnHost, showToast, t, clearRunFeedbackLater]
   );
 
   const handleCopy = useCallback(
@@ -214,6 +294,9 @@ export function SnippetView() {
       onContextMenu={handleBackgroundContextMenu}
       className="flex h-full w-full flex-col overflow-hidden bg-[var(--canvas)] p-4 text-[var(--text-primary)] select-none"
     >
+      {/* Folder create/rename modal */}
+      <SnippetFolderModal />
+
       {/* Header */}
       <div className="mb-4 flex items-center justify-between gap-3 border-b border-[var(--border)] pb-3">
         <div className="min-w-0">
@@ -227,17 +310,24 @@ export function SnippetView() {
             )}
           </h2>
           <p className="text-xs text-[var(--text-muted)] mt-0.5 truncate">
-            {hasActiveTerminal
-              ? t("snippets.runTarget", { target: activeTab?.hostLabel })
-              : t("snippets.subtitle")}
+            {t("snippets.subtitle")}
           </p>
         </div>
-        <button
-          onClick={openCreateModal}
-          className="flex shrink-0 items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-white transition hover:bg-[var(--accent-hover)] cursor-pointer"
-        >
-          <Plus size={14} /> {t("snippets.newSnippet")}
-        </button>
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            onClick={() => openCreateFolderModal(selectedFolderId ?? undefined)}
+            title={t("snippets.folders.newFolderTooltip")}
+            className="flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-high)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-highest)] cursor-pointer"
+          >
+            <FolderPlus size={14} /> {t("snippets.folders.newFolder")}
+          </button>
+          <button
+            onClick={openCreateModal}
+            className="flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-white transition hover:bg-[var(--accent-hover)] cursor-pointer"
+          >
+            <Plus size={14} /> {t("snippets.newSnippet")}
+          </button>
+        </div>
       </div>
 
       {/* Search Bar */}
@@ -265,7 +355,7 @@ export function SnippetView() {
             }`}
           >
             {t("snippets.sidebar.allTags")}
-            <span className="ml-1 font-mono opacity-70">{snippets.length}</span>
+            <span className="ml-1 font-mono opacity-70">{scopedSnippets.length}</span>
           </button>
           {allTags.map(({ tag, count }) => (
             <button
@@ -309,6 +399,9 @@ export function SnippetView() {
           </div>
         )}
 
+        {/* Package navigation sits below the connection hint. */}
+        <SnippetFolderBrowser />
+
         {isLoading && snippets.length === 0 ? (
           <div className="flex flex-1 items-center justify-center gap-2 py-16 text-xs text-[var(--text-muted)]">
             <Loader2 size={14} className="animate-spin" />
@@ -333,7 +426,24 @@ export function SnippetView() {
               {t("snippets.sidebar.addFirstSnippet")}
             </button>
           </div>
-        ) : filteredSnippets.length === 0 ? (
+        ) : isEmptyFolder ? (
+          <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--border)] py-16 text-center">
+            <FolderOpen size={26} className="mb-3 text-[var(--text-muted)] opacity-60" />
+            <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+              {t("snippets.folders.noSnippetsInFolder")}
+            </h2>
+            <p className="mt-1 max-w-sm text-xs text-[var(--text-muted)]">
+              {t("snippets.folders.emptyFolderDesc", { folder: activeFolder?.name ?? "" })}
+            </p>
+            <button
+              onClick={openCreateModal}
+              className="mt-6 flex items-center gap-1.5 rounded-xl bg-[var(--primary)] px-4 py-2 text-xs font-semibold text-[var(--on-primary)] shadow-md hover:bg-[var(--primary-hover)] transition-colors cursor-pointer"
+            >
+              <Plus size={14} />
+              {t("snippets.newSnippet")}
+            </button>
+          </div>
+        ) : isEmptyRoot ? null : filteredSnippets.length === 0 ? (
           <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--border)] py-16 text-center">
             <Search size={26} className="mb-3 text-[var(--text-muted)] opacity-60" />
             <h2 className="text-sm font-semibold text-[var(--text-primary)]">
@@ -350,9 +460,8 @@ export function SnippetView() {
               <SnippetCard
                 key={snippet.id}
                 snippet={snippet}
-                hasActiveTerminal={hasActiveTerminal}
-                runResult={runFeedback?.id === snippet.id ? runFeedback.ok : undefined}
-                onRun={handleRun}
+                runStatus={runFeedback?.id === snippet.id ? runFeedback.status : undefined}
+                onRun={openRunMenu}
                 onCopy={handleCopy}
                 onEdit={openEditModal}
                 onDelete={handleDelete}
@@ -380,11 +489,15 @@ export function SnippetView() {
                   <button
                     role="menuitem"
                     onClick={() => {
-                      handleRun(snippet.id, snippet.command);
+                      openRunMenu(snippet, {
+                        left: contextMenu.x,
+                        right: contextMenu.x,
+                        top: contextMenu.y,
+                        bottom: contextMenu.y,
+                      });
                       close();
                     }}
-                    disabled={!hasActiveTerminal}
-                    className={`${MENU_ITEM} hover:bg-[var(--primary)] hover:text-black disabled:opacity-40 disabled:pointer-events-none`}
+                    className={`${MENU_ITEM} hover:bg-[var(--primary)] hover:text-black`}
                   >
                     <Play size={13} />
                     <span>{t("snippets.sidebar.runInTerminal")}</span>
@@ -448,6 +561,24 @@ export function SnippetView() {
         </div>
       )}
 
+      {/* Run target picker: choose a running session or a saved host */}
+      {runMenu && (
+        <SnippetRunMenu
+          anchor={runMenu.anchor}
+          onPickSession={(sessionId) => {
+            const target = runMenu;
+            setRunMenu(null);
+            void handlePickSession(sessionId, target.snippet);
+          }}
+          onPickHost={(host) => {
+            const target = runMenu;
+            setRunMenu(null);
+            void handlePickHost(host, target.snippet);
+          }}
+          onClose={() => setRunMenu(null)}
+        />
+      )}
+
       {/* Toast Notification */}
       {toast && (
         <div
@@ -476,10 +607,9 @@ export function SnippetView() {
 
 interface SnippetCardProps {
   snippet: Snippet;
-  hasActiveTerminal: boolean;
-  /** true = sent, false = send failed, undefined = idle */
-  runResult?: boolean;
-  onRun: (id: string, command: string) => void;
+  /** connecting = host session being opened; sent/failed = last run result */
+  runStatus?: "connecting" | "sent" | "failed";
+  onRun: (snippet: Snippet, anchor: RunAnchor) => void;
   onCopy: (command: string) => Promise<boolean>;
   onEdit: (snippet: Snippet) => void;
   onDelete: (snippet: Snippet) => void;
@@ -491,8 +621,7 @@ const ICON_BUTTON =
 
 const SnippetCard = memo(function SnippetCard({
   snippet,
-  hasActiveTerminal,
-  runResult,
+  runStatus,
   onRun,
   onCopy,
   onEdit,
@@ -626,25 +755,31 @@ const SnippetCard = memo(function SnippetCard({
         </div>
 
         {/* Outline by default so a grid of cards isn't a wall of bright buttons;
-            fills in when the card is hovered (only while a terminal is connected). */}
+            fills in when the card is hovered. Clicking opens the target picker. */}
         <button
-          onClick={() => onRun(snippet.id, snippet.command)}
-          disabled={!hasActiveTerminal}
-          title={hasActiveTerminal ? undefined : t("snippets.sidebar.connectSessionPrompt")}
-          className={`flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
-            runResult === true
-              ? "border-[var(--success)]/40 bg-[var(--success)]/15 text-[var(--success)]"
-              : runResult === false
-                ? "border-[var(--danger)]/40 bg-[var(--danger)]/15 text-[var(--danger)]"
-                : "border-[var(--primary)]/40 text-[var(--primary)] enabled:group-hover:border-[var(--primary)] enabled:group-hover:bg-[var(--primary)] enabled:group-hover:text-black enabled:hover:bg-[var(--primary)]/90"
+          onClick={(e) => onRun(snippet, anchorFromEvent(e))}
+          title={t("snippets.runPicker.title")}
+          className={`flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+            runStatus === "connecting"
+              ? "border-[var(--primary)]/50 bg-[var(--primary)]/15 text-[var(--primary)]"
+              : runStatus === "sent"
+                ? "border-[var(--success)]/40 bg-[var(--success)]/15 text-[var(--success)]"
+                : runStatus === "failed"
+                  ? "border-[var(--danger)]/40 bg-[var(--danger)]/15 text-[var(--danger)]"
+                  : "border-[var(--primary)]/40 text-[var(--primary)] group-hover:border-[var(--primary)] group-hover:bg-[var(--primary)] group-hover:text-black hover:bg-[var(--primary)]/90"
           }`}
         >
-          {runResult === true ? (
+          {runStatus === "connecting" ? (
+            <>
+              <Loader2 size={12} className="animate-spin" />
+              {t("snippets.runPicker.connectingShort")}
+            </>
+          ) : runStatus === "sent" ? (
             <>
               <CheckCircle2 size={12} />
               {t("snippets.sent")}
             </>
-          ) : runResult === false ? (
+          ) : runStatus === "failed" ? (
             <>
               <XCircle size={12} />
               {t("snippets.failed")}

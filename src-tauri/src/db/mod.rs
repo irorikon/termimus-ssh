@@ -61,6 +61,14 @@ impl Database {
                 updated_at TEXT NOT NULL DEFAULT ''
             );
 
+            CREATE TABLE IF NOT EXISTS snippet_folders (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                parent_id TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL DEFAULT ''
+            );
+
             CREATE TABLE IF NOT EXISTS credentials (
                 id TEXT PRIMARY KEY,
                 kind TEXT NOT NULL,
@@ -109,6 +117,7 @@ impl Database {
 
             CREATE TABLE IF NOT EXISTS snippets (
                 id TEXT PRIMARY KEY,
+                folder_id TEXT,
                 title TEXT NOT NULL,
                 command TEXT NOT NULL,
                 tags TEXT NOT NULL DEFAULT '[]',
@@ -175,6 +184,8 @@ impl Database {
         // folders updated_at
         let _ = conn.execute("ALTER TABLE folders ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''", []);
         let _ = conn.execute("UPDATE folders SET updated_at = created_at WHERE updated_at = ''", []);
+        // snippet folders: grouping ("packages") for snippets
+        let _ = conn.execute("ALTER TABLE snippets ADD COLUMN folder_id TEXT", []);
 
         Ok(())
     }
@@ -546,8 +557,20 @@ impl Database {
     }
 
     pub fn list_folders(&self) -> Result<Vec<Folder>> {
+        self.list_folders_in("folders")
+    }
+
+    /// Lists the snippet groups ("packages"). Same shape and nesting rules as
+    /// host folders, stored in their own table so the two trees never mix.
+    pub fn list_snippet_folders(&self) -> Result<Vec<Folder>> {
+        self.list_folders_in("snippet_folders")
+    }
+
+    fn list_folders_in(&self, table: &str) -> Result<Vec<Folder>> {
         let conn = self.conn.lock();
-        let mut stmt = conn.prepare("SELECT id, name, parent_id, created_at, updated_at FROM folders ORDER BY name ASC")?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT id, name, parent_id, created_at, updated_at FROM {table} ORDER BY name ASC"
+        ))?;
         let folders = stmt.query_map([], |row| {
             let created_at: String = row.get(3)?;
             let updated_at: String = row.get(4).unwrap_or_else(|_| created_at.clone());
@@ -565,8 +588,18 @@ impl Database {
     }
 
     pub fn get_folder(&self, id: &str) -> Result<Option<Folder>> {
+        self.get_folder_in("folders", id)
+    }
+
+    pub fn get_snippet_folder(&self, id: &str) -> Result<Option<Folder>> {
+        self.get_folder_in("snippet_folders", id)
+    }
+
+    fn get_folder_in(&self, table: &str, id: &str) -> Result<Option<Folder>> {
         let conn = self.conn.lock();
-        let mut stmt = conn.prepare("SELECT id, name, parent_id, created_at, updated_at FROM folders WHERE id = ?1")?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT id, name, parent_id, created_at, updated_at FROM {table} WHERE id = ?1"
+        ))?;
         let mut rows = stmt.query(params![id])?;
         if let Some(row) = rows.next()? {
             let created_at: String = row.get(3)?;
@@ -585,6 +618,14 @@ impl Database {
     }
 
     pub fn save_folder(&self, folder: &Folder) -> Result<()> {
+        self.save_folder_in("folders", folder)
+    }
+
+    pub fn save_snippet_folder(&self, folder: &Folder) -> Result<()> {
+        self.save_folder_in("snippet_folders", folder)
+    }
+
+    fn save_folder_in(&self, table: &str, folder: &Folder) -> Result<()> {
         let conn = self.conn.lock();
         let updated_at = if folder.updated_at.is_empty() {
             chrono::Utc::now().to_rfc3339()
@@ -592,12 +633,14 @@ impl Database {
             folder.updated_at.clone()
         };
         conn.execute(
-            "INSERT INTO folders (id, name, parent_id, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(id) DO UPDATE SET
-                name=excluded.name,
-                parent_id=excluded.parent_id,
-                updated_at=excluded.updated_at",
+            &format!(
+                "INSERT INTO {table} (id, name, parent_id, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(id) DO UPDATE SET
+                    name=excluded.name,
+                    parent_id=excluded.parent_id,
+                    updated_at=excluded.updated_at"
+            ),
             params![folder.id, folder.name, folder.parent_id, folder.created_at, updated_at],
         )?;
         Ok(())
@@ -607,7 +650,15 @@ impl Database {
     /// folder when `id` is `None`): the parent must exist, and must not be the
     /// folder itself or one of its descendants, which would create a cycle.
     pub fn validate_folder_parent(&self, id: Option<&str>, parent_id: &str) -> std::result::Result<(), String> {
-        let parents = self.folder_parent_map().map_err(|e| e.to_string())?;
+        self.validate_folder_parent_in("folders", id, parent_id)
+    }
+
+    pub fn validate_snippet_folder_parent(&self, id: Option<&str>, parent_id: &str) -> std::result::Result<(), String> {
+        self.validate_folder_parent_in("snippet_folders", id, parent_id)
+    }
+
+    fn validate_folder_parent_in(&self, table: &str, id: Option<&str>, parent_id: &str) -> std::result::Result<(), String> {
+        let parents = self.folder_parent_map_in(table).map_err(|e| e.to_string())?;
         if !parents.contains_key(parent_id) {
             return Err("Parent group not found".to_string());
         }
@@ -629,9 +680,9 @@ impl Database {
         Ok(())
     }
 
-    fn folder_parent_map(&self) -> Result<std::collections::HashMap<String, Option<String>>> {
+    fn folder_parent_map_in(&self, table: &str) -> Result<std::collections::HashMap<String, Option<String>>> {
         let conn = self.conn.lock();
-        let mut stmt = conn.prepare("SELECT id, parent_id FROM folders")?;
+        let mut stmt = conn.prepare(&format!("SELECT id, parent_id FROM {table}"))?;
         let map = stmt
             .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)))?
             .filter_map(|r| r.ok())
@@ -643,8 +694,16 @@ impl Database {
     /// concurrently nest groups inside each other and then sync) by moving
     /// one folder of each cycle to the top level. Deterministic: the folder
     /// with the smallest id in the walk order is detached.
-    fn break_folder_cycles(&self) -> Result<usize> {
-        let mut parents = self.folder_parent_map()?;
+    pub fn break_folder_cycles(&self) -> Result<usize> {
+        self.break_folder_cycles_in("folders")
+    }
+
+    pub fn break_snippet_folder_cycles(&self) -> Result<usize> {
+        self.break_folder_cycles_in("snippet_folders")
+    }
+
+    fn break_folder_cycles_in(&self, table: &str) -> Result<usize> {
+        let mut parents = self.folder_parent_map_in(table)?;
         let mut ids: Vec<String> = parents.keys().cloned().collect();
         ids.sort();
         let mut broken = 0;
@@ -658,7 +717,7 @@ impl Database {
                     if cur == *start {
                         parents.insert(start.clone(), None);
                         let conn = self.conn.lock();
-                        conn.execute("UPDATE folders SET parent_id = NULL WHERE id = ?1", params![start])?;
+                        conn.execute(&format!("UPDATE {table} SET parent_id = NULL WHERE id = ?1"), params![start])?;
                         broken += 1;
                     }
                     break;
@@ -672,10 +731,20 @@ impl Database {
     /// Deletes a folder. Its subgroups and hosts move up to the deleted
     /// folder's parent (or to the top level), so nothing inside is lost.
     pub fn delete_folder(&self, id: &str) -> Result<()> {
+        self.delete_folder_in("folders", "hosts", "folder", id)
+    }
+
+    /// Deletes a snippet group. Snippets and subgroups move up to the deleted
+    /// group's parent (or to the top level), so nothing inside is lost.
+    pub fn delete_snippet_folder(&self, id: &str) -> Result<()> {
+        self.delete_folder_in("snippet_folders", "snippets", "snippet_folder", id)
+    }
+
+    fn delete_folder_in(&self, table: &str, children: &str, tombstone_type: &str, id: &str) -> Result<()> {
         let conn = self.conn.lock();
         let now = chrono::Utc::now().to_rfc3339();
         let parent_id: Option<String> = conn
-            .query_row("SELECT parent_id FROM folders WHERE id = ?1", params![id], |row| row.get(0))
+            .query_row(&format!("SELECT parent_id FROM {table} WHERE id = ?1"), params![id], |row| row.get(0))
             .optional()?
             .flatten();
         // Don't bump updated_at: rows merge last-write-wins as a whole, so a
@@ -685,18 +754,18 @@ impl Database {
         // level instead), and a merge never lets a stale bundle point these
         // rows back at the deleted folder.
         let _ = conn.execute(
-            "UPDATE hosts SET folder_id = ?2 WHERE folder_id = ?1",
+            &format!("UPDATE {children} SET folder_id = ?2 WHERE folder_id = ?1"),
             params![id, parent_id],
         );
         let _ = conn.execute(
-            "UPDATE folders SET parent_id = ?2 WHERE parent_id = ?1",
+            &format!("UPDATE {table} SET parent_id = ?2 WHERE parent_id = ?1"),
             params![id, parent_id],
         );
-        conn.execute("DELETE FROM folders WHERE id = ?1", params![id])?;
+        conn.execute(&format!("DELETE FROM {table} WHERE id = ?1"), params![id])?;
         let _ = conn.execute(
-            "INSERT INTO tombstones (entity_type, entity_id, deleted_at) VALUES ('folder', ?1, ?2)
+            "INSERT INTO tombstones (entity_type, entity_id, deleted_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(entity_type, entity_id) DO UPDATE SET deleted_at=excluded.deleted_at",
-            params![id, now],
+            params![tombstone_type, id, now],
         );
         Ok(())
     }
@@ -791,19 +860,20 @@ impl Database {
     pub fn list_snippets(&self) -> Result<Vec<Snippet>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
-            "SELECT id, title, command, tags, created_at, updated_at FROM snippets ORDER BY title ASC"
+            "SELECT id, folder_id, title, command, tags, created_at, updated_at FROM snippets ORDER BY title ASC"
         )?;
 
         let snippets = stmt.query_map([], |row| {
-            let tags_str: String = row.get(3)?;
+            let tags_str: String = row.get(4)?;
             let tags: Vec<String> = serde_json::from_str(&tags_str).unwrap_or_default();
             Ok(Snippet {
                 id: row.get(0)?,
-                title: row.get(1)?,
-                command: row.get(2)?,
+                folder_id: row.get(1)?,
+                title: row.get(2)?,
+                command: row.get(3)?,
                 tags,
-                created_at: row.get(4)?,
-                updated_at: row.get(5)?,
+                created_at: row.get(5)?,
+                updated_at: row.get(6)?,
             })
         })?.filter_map(|r| r.ok()).collect();
 
@@ -815,15 +885,17 @@ impl Database {
         let tags_str = serde_json::to_string(&snippet.tags).unwrap_or_else(|_| "[]".to_string());
 
         conn.execute(
-            "INSERT INTO snippets (id, title, command, tags, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO snippets (id, folder_id, title, command, tags, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(id) DO UPDATE SET
+                folder_id=excluded.folder_id,
                 title=excluded.title,
                 command=excluded.command,
                 tags=excluded.tags,
                 updated_at=excluded.updated_at",
             params![
                 snippet.id,
+                snippet.folder_id,
                 snippet.title,
                 snippet.command,
                 tags_str,
@@ -849,19 +921,20 @@ impl Database {
     pub fn get_snippet(&self, id: &str) -> Result<Option<Snippet>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
-            "SELECT id, title, command, tags, created_at, updated_at FROM snippets WHERE id = ?1"
+            "SELECT id, folder_id, title, command, tags, created_at, updated_at FROM snippets WHERE id = ?1"
         )?;
         let mut rows = stmt.query(params![id])?;
         if let Some(row) = rows.next()? {
-            let tags_str: String = row.get(3)?;
+            let tags_str: String = row.get(4)?;
             let tags: Vec<String> = serde_json::from_str(&tags_str).unwrap_or_default();
             Ok(Some(Snippet {
                 id: row.get(0)?,
-                title: row.get(1)?,
-                command: row.get(2)?,
+                folder_id: row.get(1)?,
+                title: row.get(2)?,
+                command: row.get(3)?,
                 tags,
-                created_at: row.get(4)?,
-                updated_at: row.get(5)?,
+                created_at: row.get(5)?,
+                updated_at: row.get(6)?,
             }))
         } else {
             Ok(None)
@@ -1275,6 +1348,7 @@ impl Database {
             vault_verifier_ciphertext,
             vault_verifier_nonce,
             folders: self.list_folders()?,
+            snippet_folders: self.list_snippet_folders()?,
             credentials: self.list_credentials()?,
             hosts: self.list_hosts()?,
             port_forwards: self.list_port_forwards()?,
@@ -1315,6 +1389,7 @@ impl Database {
                     "DELETE FROM tombstones;
                      DELETE FROM known_hosts;
                      DELETE FROM snippets;
+                     DELETE FROM snippet_folders;
                      DELETE FROM workspace_presets;
                      DELETE FROM ai_providers;
                      DELETE FROM port_forwards;
@@ -1387,6 +1462,23 @@ impl Database {
                             let conn = self.conn.lock();
                             let _ = conn.execute("UPDATE hosts SET folder_id = NULL WHERE folder_id = ?1", params![&ts.entity_id]);
                             let _ = conn.execute("UPDATE folders SET parent_id = NULL WHERE parent_id = ?1", params![&ts.entity_id]);
+                        }
+                    }
+                    "snippet_folder" => {
+                        if let Ok(Some(local)) = self.get_snippet_folder(&ts.entity_id) {
+                            let local_time = if !local.updated_at.is_empty() { &local.updated_at } else { &local.created_at };
+                            if local_time <= &ts.deleted_at {
+                                // Same as a local delete: contents move up to the
+                                // deleted group's parent rather than the top level.
+                                let conn = self.conn.lock();
+                                let _ = conn.execute("UPDATE snippets SET folder_id = ?2 WHERE folder_id = ?1", params![&ts.entity_id, &local.parent_id]);
+                                let _ = conn.execute("UPDATE snippet_folders SET parent_id = ?2 WHERE parent_id = ?1", params![&ts.entity_id, &local.parent_id]);
+                                let _ = conn.execute("DELETE FROM snippet_folders WHERE id = ?1", params![&ts.entity_id]);
+                            }
+                        } else {
+                            let conn = self.conn.lock();
+                            let _ = conn.execute("UPDATE snippets SET folder_id = NULL WHERE folder_id = ?1", params![&ts.entity_id]);
+                            let _ = conn.execute("UPDATE snippet_folders SET parent_id = NULL WHERE parent_id = ?1", params![&ts.entity_id]);
                         }
                     }
                     "credential" => {
@@ -1469,6 +1561,46 @@ impl Database {
             }
             self.save_folder(folder)?;
         }
+
+        // Same stale-link rule as host folders, for snippet groups.
+        let deleted_snippet_folder = |fid: &str| -> bool {
+            if replace_all {
+                return false;
+            }
+            let Ok(Some(del_at)) = self.is_tombstoned("snippet_folder", fid) else { return false };
+            !bundle.snippet_folders.iter().any(|f| {
+                let t = if !f.updated_at.is_empty() { &f.updated_at } else { &f.created_at };
+                f.id == fid && t > &del_at
+            })
+        };
+
+        for folder in &bundle.snippet_folders {
+            let mut folder = folder.clone();
+            if let Some(pid) = folder.parent_id.clone() {
+                if deleted_snippet_folder(&pid) {
+                    folder.parent_id = self.get_snippet_folder(&folder.id)?.and_then(|local| local.parent_id);
+                }
+            }
+            let folder = &folder;
+            if !replace_all {
+                let incoming_time = if !folder.updated_at.is_empty() { &folder.updated_at } else { &folder.created_at };
+                if let Ok(Some(del_at)) = self.is_tombstoned("snippet_folder", &folder.id) {
+                    if incoming_time <= &del_at {
+                        continue;
+                    } else {
+                        let _ = self.remove_tombstone("snippet_folder", &folder.id);
+                    }
+                }
+                if let Ok(Some(local)) = self.get_snippet_folder(&folder.id) {
+                    let local_time = if !local.updated_at.is_empty() { &local.updated_at } else { &local.created_at };
+                    if local_time > incoming_time {
+                        continue;
+                    }
+                }
+            }
+            self.save_snippet_folder(folder)?;
+        }
+
         let mut credentials_imported: usize = 0;
         let credentials_skipped_incompatible = if credentials_compatible { 0 } else { bundle.credentials.len() };
         for cred in &bundle.credentials {
@@ -1563,7 +1695,21 @@ impl Database {
                     }
                 }
             }
-            self.save_snippet(snippet)?;
+            // A snippet may point at a group that is neither in the bundle nor
+            // locally (hand-edited backup, deleted group, older bundle, ...):
+            // drop the dangling link instead of hiding the snippet in the UI.
+            let mut snippet = snippet.clone();
+            if let Some(fid) = snippet.folder_id.clone() {
+                if deleted_snippet_folder(&fid) {
+                    snippet.folder_id = self.get_snippet(&snippet.id)?.and_then(|local| local.folder_id);
+                }
+            }
+            if let Some(ref fid) = snippet.folder_id {
+                if self.get_snippet_folder(fid)?.is_none() {
+                    snippet.folder_id = None;
+                }
+            }
+            self.save_snippet(&snippet)?;
         }
 
         let mut workspace_presets_imported: usize = 0;
@@ -1648,9 +1794,18 @@ impl Database {
                 "UPDATE folders SET parent_id = NULL WHERE parent_id IS NOT NULL AND parent_id NOT IN (SELECT id FROM folders)",
                 [],
             );
+            let _ = conn.execute(
+                "UPDATE snippets SET folder_id = NULL WHERE folder_id IS NOT NULL AND folder_id NOT IN (SELECT id FROM snippet_folders)",
+                [],
+            );
+            let _ = conn.execute(
+                "UPDATE snippet_folders SET parent_id = NULL WHERE parent_id IS NOT NULL AND parent_id NOT IN (SELECT id FROM snippet_folders)",
+                [],
+            );
         }
         // Concurrent nesting on two devices can merge into a parent cycle.
         self.break_folder_cycles()?;
+        self.break_snippet_folder_cycles()?;
 
         // TOFU / MITM protection: during a merge, never overwrite an existing
         // trusted fingerprint with a different one from the backup — that would
@@ -1687,6 +1842,7 @@ impl Database {
 
         Ok(ImportSummary {
             folders: bundle.folders.len(),
+            snippet_folders: bundle.snippet_folders.len(),
             credentials: credentials_imported,
             credentials_skipped_incompatible,
             hosts: bundle.hosts.len(),
@@ -1823,7 +1979,11 @@ mod tests {
     }
 
     fn snippet(id: &str) -> Snippet {
-        Snippet { id: id.into(), title: id.into(), command: "ls".into(), tags: vec![], created_at: T0.into(), updated_at: T0.into() }
+        Snippet { id: id.into(), folder_id: None, title: id.into(), command: "ls".into(), tags: vec![], created_at: T0.into(), updated_at: T0.into() }
+    }
+
+    fn snippet_in(id: &str, folder_id: Option<&str>) -> Snippet {
+        Snippet { folder_id: folder_id.map(Into::into), ..snippet(id) }
     }
 
     fn bundle() -> BackupBundle {
@@ -1835,6 +1995,7 @@ mod tests {
             vault_verifier_ciphertext: None,
             vault_verifier_nonce: None,
             folders: vec![],
+            snippet_folders: vec![],
             credentials: vec![],
             hosts: vec![],
             port_forwards: vec![],
@@ -2169,5 +2330,105 @@ mod tests {
         // A dangling parent is dropped, not fatal: the group becomes top-level.
         assert_eq!(db.get_folder("orphan").unwrap().unwrap().parent_id, None);
         assert_eq!(db.get_host("h1").unwrap().unwrap().folder_id.as_deref(), Some("c"));
+    }
+
+    // ── Snippet packages (snippet_folders) in backups and sync ────────────
+
+    #[test]
+    fn export_includes_snippet_packages_and_member_links() {
+        let db = test_db();
+        db.save_snippet_folder(&folder("root")).unwrap();
+        db.save_snippet_folder(&child("pkg", "root")).unwrap();
+        db.save_snippet(&snippet_in("s1", Some("pkg"))).unwrap();
+
+        let b = db.export_backup_bundle("test").unwrap();
+
+        assert_eq!(b.snippet_folders.len(), 2);
+        let pkg = b.snippet_folders.iter().find(|f| f.id == "pkg").unwrap();
+        assert_eq!(pkg.parent_id.as_deref(), Some("root"));
+        assert_eq!(b.snippets.len(), 1);
+        assert_eq!(b.snippets[0].folder_id.as_deref(), Some("pkg"));
+    }
+
+    #[test]
+    fn old_bundle_without_snippet_packages_still_loads() {
+        let mut value = serde_json::to_value(bundle()).unwrap();
+        value.as_object_mut().unwrap().remove("snippet_folders");
+        let old: BackupBundle = serde_json::from_value(value).unwrap();
+        assert!(old.snippet_folders.is_empty());
+
+        let mut snippet_value = serde_json::to_value(snippet("s1")).unwrap();
+        snippet_value.as_object_mut().unwrap().remove("folder_id");
+        let old_snippet: Snippet = serde_json::from_value(snippet_value).unwrap();
+        assert_eq!(old_snippet.folder_id, None);
+    }
+
+    #[test]
+    fn replace_all_restores_snippet_packages() {
+        let db = seeded_db();
+        db.save_snippet_folder(&folder("old-pkg")).unwrap();
+        db.save_snippet(&snippet_in("old-s1", Some("old-pkg"))).unwrap();
+
+        let mut b = bundle();
+        b.snippet_folders = vec![child("pkg", "root"), folder("root")];
+        b.snippets = vec![snippet_in("s1", Some("pkg"))];
+
+        let summary = db.import_backup_bundle(&b, true).unwrap();
+
+        assert_eq!(summary.snippet_folders, 2);
+        assert_eq!(db.list_snippet_folders().unwrap().len(), 2);
+        assert!(db.get_snippet_folder("old-pkg").unwrap().is_none());
+        assert_eq!(db.get_snippet_folder("pkg").unwrap().unwrap().parent_id.as_deref(), Some("root"));
+        let s = db.get_snippet("s1").unwrap().unwrap();
+        assert_eq!(s.folder_id.as_deref(), Some("pkg"));
+    }
+
+    #[test]
+    fn merge_tombstone_moves_snippets_to_deleted_packages_parent() {
+        const T2: &str = "2026-03-01T00:00:00+00:00";
+        const T3: &str = "2026-04-01T00:00:00+00:00";
+        let db = test_db();
+        db.save_snippet_folder(&folder("p")).unwrap();
+        db.save_snippet_folder(&child("g", "p")).unwrap();
+        db.save_snippet(&Snippet { updated_at: T2.into(), ..snippet_in("s1", Some("g")) }).unwrap();
+
+        // Another device deleted g at T3; its copy of s1 moved to p with the
+        // same T0 timestamp as the bundle (the local edit at T2 is newer).
+        let mut b = bundle();
+        b.snippet_folders = vec![folder("p")];
+        b.snippets = vec![snippet_in("s1", Some("p"))];
+        b.tombstones = vec![Tombstone {
+            entity_type: "snippet_folder".into(),
+            entity_id: "g".into(),
+            deleted_at: T3.into(),
+        }];
+
+        let summary = db.import_backup_bundle(&b, false).unwrap();
+
+        assert_eq!(summary.snippet_folders, 1);
+        assert!(db.get_snippet_folder("g").unwrap().is_none());
+        let s = db.get_snippet("s1").unwrap().unwrap();
+        assert_eq!(s.updated_at, T2, "the local edit must survive");
+        assert_eq!(s.folder_id.as_deref(), Some("p"), "the snippet moves to the parent package");
+    }
+
+    #[test]
+    fn stale_bundle_does_not_undo_local_snippet_package_delete() {
+        let db = test_db();
+        db.save_snippet_folder(&folder("p")).unwrap();
+        db.save_snippet_folder(&child("g", "p")).unwrap();
+        db.save_snippet_folder(&child("c", "g")).unwrap();
+        db.save_snippet(&snippet_in("s1", Some("g"))).unwrap();
+        db.delete_snippet_folder("g").unwrap();
+
+        // A device that never saw the delete pushes its full, older snapshot.
+        let mut b = bundle();
+        b.snippet_folders = vec![folder("p"), child("g", "p"), child("c", "g")];
+        b.snippets = vec![snippet_in("s1", Some("g"))];
+        db.import_backup_bundle(&b, false).unwrap();
+
+        assert!(db.get_snippet_folder("g").unwrap().is_none(), "the delete stands");
+        assert_eq!(db.get_snippet_folder("c").unwrap().unwrap().parent_id.as_deref(), Some("p"));
+        assert_eq!(db.get_snippet("s1").unwrap().unwrap().folder_id.as_deref(), Some("p"));
     }
 }

@@ -4,8 +4,8 @@ A lightweight, zero-knowledge, self-hosted synchronization relay server for **Te
 
 ## 🔒 Zero-Knowledge Security Architecture
 
-- **End-to-End Encryption (E2EE)**: All hosts, folders, snippets, tunnels, and credentials are encrypted on your local client device using **AES-256-GCM** with a key derived from your Master Password via **Argon2id**.
-- **Blind Relay**: The server only receives, stores, and relays encrypted ciphertext bundles (`EncryptedBackupEnvelope`). It **never** has access to your master password or encryption keys.
+- **End-to-End Encryption (E2EE)**: All hosts, host groups, snippets, snippet packages, tunnels, and credentials are encrypted on your local client device using **AES-256-GCM** with a key derived from your Master Password via **Argon2id**.
+- **Blind Relay**: The server only receives, stores, and relays encrypted ciphertext bundles (`EncryptedBackupEnvelope`). It **never** has access to your master password or encryption keys. The payload schema is owned by the desktop client, so new data types such as snippet packages and their deletion tombstones travel inside the same v2 envelope with no server-side schema change.
 - **Privacy First**: If your server VPS is ever compromised, the attacker only acquires encrypted blobs with zero access to your servers, SSH private keys, or passwords.
 - **Real-Time WebSockets**: Connected devices receive immediate push notifications when changes occur on another device.
 
@@ -68,7 +68,7 @@ All `/api/v1/sync/*` endpoints require the `Authorization: Bearer <TOKEN>` heade
 {
   "status": "ok",
   "service": "termimus-sync-server",
-  "version": "0.1.0"
+  "version": "0.10.1"
 }
 ```
 

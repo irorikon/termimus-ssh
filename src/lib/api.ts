@@ -140,6 +140,8 @@ export interface PortForwardInput {
 
 export interface Snippet {
   id: string;
+  /** Group the snippet belongs to (`snippet_folders.id`), or `null` for the top level. */
+  folder_id: string | null;
   title: string;
   command: string;
   tags: string[];
@@ -151,6 +153,17 @@ export interface SnippetInput {
   title: string;
   command: string;
   tags: string[];
+  folder_id?: string | null;
+}
+
+/** Line parameters for a serial-port session (see `serial_open`). */
+export interface SerialConfig {
+  portName: string;
+  baudRate: number;
+  dataBits: 5 | 6 | 7 | 8;
+  parity: "none" | "odd" | "even";
+  stopBits: 1 | 2;
+  flowControl: "none" | "software" | "hardware";
 }
 
 export interface PingResult {
@@ -208,6 +221,8 @@ export interface WorkspacePresetInput {
 
 export interface ImportSummary {
   folders: number;
+  /** Snippet packages (folder groups for snippets) imported. */
+  snippet_folders?: number;
   credentials: number;
   hosts: number;
   port_forwards: number;
@@ -457,6 +472,20 @@ export const api = {
   saveSnippet: (input: SnippetInput, snippetId?: string) =>
     invoke<Snippet>("snippet_save", { input, snippetId: snippetId ?? null }),
   deleteSnippet: (id: string) => invoke<void>("snippet_delete", { id }),
+
+  // Snippet groups (folders)
+  listSnippetFolders: () => invoke<Folder[]>("snippet_folder_list"),
+  saveSnippetFolder: (name: string, parentId?: string, id?: string) =>
+    invoke<Folder>("snippet_folder_save", { name, parentId: parentId ?? null, id: id ?? null }),
+  deleteSnippetFolder: (id: string) => invoke<void>("snippet_folder_delete", { id }),
+
+  // Serial ports
+  listSerialPorts: () => invoke<string[]>("serial_list_ports"),
+  openSerial: (sessionId: string, config: SerialConfig) =>
+    invoke<void>("serial_open", { sessionId, ...config }),
+  writeSerial: (sessionId: string, data: number[]) =>
+    invoke<void>("serial_write", { sessionId, data }),
+  closeSerial: (sessionId: string) => invoke<void>("serial_close", { sessionId }),
 
   // Workspaces & Layout Presets
   listWorkspacePresets: () => invoke<WorkspacePreset[]>("workspace_preset_list"),

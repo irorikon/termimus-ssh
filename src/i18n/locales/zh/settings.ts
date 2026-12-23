@@ -135,7 +135,7 @@ export const settingsZh: typeof settingsEn = {
       "开启后，选中文本会自动复制到剪贴板，右键点击直接粘贴。关闭时，右键打开上下文菜单。",
     oscTitleAsTabNameTitle: "使用终端设置的标题作为标签名",
     oscTitleAsTabNameDesc:
-      "开启后，程序设置的标题（OSC 0/2）将替换标签名称。关闭时，标签保持主机名，程序标题显示在窗格标题栏和标签提示中。",
+      "开启后，程序设置的标题（OSC 0/2）将替换标签名称；Shell 每次提示符重复设置的默认标题（如 user@host: 目录）会被忽略，标签仍保持主机名。关闭时，标签保持主机名，程序标题显示在窗格标题栏和标签提示中。",
   },
   sync: {
     title: "自建同步中继",
@@ -150,7 +150,7 @@ export const settingsZh: typeof settingsEn = {
     lastSyncTime: "上次同步: {{time}}",
     uploadSuccess: "数据库已成功上传至同步服务器！版本号 #{{rev}}。",
     syncedSuccess: "已成功从服务器同步最新数据！",
-    updatedSummary: "已更新：{{hosts}} 个主机、{{folders}} 个分组、{{credentials}} 个凭据、{{snippets}} 个代码片段。",
+    updatedSummary: "已更新：{{hosts}} 个主机、{{folders}} 个分组、{{packages}} 个代码片段包、{{credentials}} 个凭据、{{snippets}} 个代码片段。",
     serverDetailsTitle: "服务器连接配置",
     serverDetailsDesc: "将 Termimus 连接至您自建的 Docker 容器或 VPS 中继服务。",
     serverUrlField: "服务器地址 *",
