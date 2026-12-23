@@ -34,7 +34,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
   currentVersion: "0.10.1",
   latestVersion: null,
   hasUpdate: false,
-  releaseUrl: "https://github.com/termimus/termimus-ssh/releases",
+  releaseUrl: "https://github.com/irorikon/termimus-ssh/releases",
   releaseNotes: null,
   isChecking: false,
   lastChecked: null,
@@ -47,7 +47,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
         set({ currentVersion: ver });
       }
     } catch {
-      // Running outside Tauri or preview; keep default 0.4.4
+      // Running outside Tauri or preview; keep the default version
     }
 
     // Auto-check on launch (fire & forget)
@@ -68,13 +68,13 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
 
     try {
       let latestTag: string | null = null;
-      let targetUrl = "https://github.com/termimus/termimus-ssh/releases";
+      let targetUrl = "https://github.com/irorikon/termimus-ssh/releases";
       let notes: string | null = null;
 
       // 1. Try GitHub Releases API first
       try {
         const releaseRes = await fetch(
-          "https://api.github.com/repos/termimus/termimus-ssh/releases/latest",
+          "https://api.github.com/repos/irorikon/termimus-ssh/releases/latest",
           { headers: { Accept: "application/vnd.github.v3+json" } }
         );
         if (releaseRes.ok) {
@@ -92,7 +92,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
       // 2. If no release found, fallback to GitHub Tags API
       if (!latestTag) {
         const tagsRes = await fetch(
-          "https://api.github.com/repos/termimus/termimus-ssh/tags",
+          "https://api.github.com/repos/irorikon/termimus-ssh/tags",
           { headers: { Accept: "application/vnd.github.v3+json" } }
         );
         if (tagsRes.ok) {
