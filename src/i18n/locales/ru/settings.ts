@@ -40,7 +40,6 @@ export const settingsRu = {
     syncTitle: "Синхронизация на своём сервере",
     syncDesc: "Синхронизируйте устройства через собственный сервер со сквозным шифрованием.",
     viewOnGithub: "Открыть на GitHub",
-    supportKofi: "Поддержать на Ko-fi",
   },
   security: {
     vaultStateTitle: "Состояние хранилища",

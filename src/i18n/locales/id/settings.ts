@@ -42,7 +42,6 @@ export const settingsId: typeof settingsEn = {
     syncTitle: "Sinkronisasi Mandiri",
     syncDesc: "Sinkronisasi terenkripsi end-to-end antar perangkat melalui server sinkronisasi mandiri Anda sendiri.",
     viewOnGithub: "Lihat di GitHub",
-    supportKofi: "Dukung di Ko-fi",
   },
   security: {
     vaultStateTitle: "Status Brankas Keamanan",

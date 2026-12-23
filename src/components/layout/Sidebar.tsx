@@ -7,7 +7,6 @@ import {
   KeyRound,
   Settings,
   CloudCheck,
-  ArrowUpCircle,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useVaultStore } from "../../stores/useVaultStore";
@@ -17,8 +16,6 @@ import { useTunnelStore } from "../../stores/useTunnelStore";
 import { useKeychainStore } from "../../stores/useKeychainStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 import { useUpdateStore } from "../../stores/useUpdateStore";
-import { openExternalUrl } from "../../lib/openUrl";
-import kofiIcon from "../../assets/kofi.png";
 
 export type ActiveTab = "hosts" | "workspaces" | "terminal" | "sftp" | "keychain" | "tunnels" | "snippets" | "settings";
 
@@ -35,7 +32,7 @@ export function Sidebar({ activeNav, onNavChange }: SidebarProps) {
   const hasActiveTunnels = useTunnelStore((s) => s.activeRuleIds.size > 0);
   const keychainCount = useKeychainStore((s) => s.items.length);
   const presetCount = useWorkspaceStore((s) => s.presets.length);
-  const { currentVersion, latestVersion, hasUpdate, releaseUrl } = useUpdateStore();
+  const hasUpdate = useUpdateStore((s) => s.hasUpdate);
 
   const navItems: {
     icon: typeof Server;
@@ -141,7 +138,7 @@ export function Sidebar({ activeNav, onNavChange }: SidebarProps) {
           </button>
         </div>
 
-        {/* Vault Status & Micro-Footer */}
+        {/* Vault Status */}
         <div className="w-full px-3 pb-2 pt-0.5">
           <div className="flex h-8 w-full items-center">
             <div className="flex min-w-0 items-center">
@@ -160,46 +157,6 @@ export function Sidebar({ activeNav, onNavChange }: SidebarProps) {
                 {isUnlocked ? "Vault Unlocked" : "Vault Locked"}
               </span>
             </div>
-          </div>
-
-          {/* Micro Footer: Version / Update (left) + Mini Ko-fi pill (right) */}
-          <div className="flex items-center justify-between overflow-hidden whitespace-nowrap px-1 pt-1.5 border-t border-[var(--border)]/40 mt-1">
-            {hasUpdate ? (
-              <button
-                type="button"
-                onClick={() => openExternalUrl(releaseUrl)}
-                title={`Update available: v${latestVersion}. Click to open release page.`}
-                className="group/upd flex items-center gap-1 font-mono text-[10px] text-[var(--primary)] hover:underline cursor-pointer font-semibold transition-colors"
-              >
-                <span className="inline-flex rounded-full h-1.5 w-1.5 bg-[var(--primary)]" />
-                <span>Update v{latestVersion}</span>
-                <ArrowUpCircle size={10} className="shrink-0 group-hover/upd:translate-y-[-1px] transition-transform" />
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => onNavChange("settings")}
-                title={`Termimus v${currentVersion} (Click to open Settings & About)`}
-                className="font-mono text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors cursor-pointer select-none"
-              >
-                v{currentVersion}
-              </button>
-            )}
-
-            {/* Compact Ko-fi link */}
-            <button
-              type="button"
-              onClick={() => openExternalUrl("https://ko-fi.com/termimus")}
-              title="Support Termimus on Ko-fi"
-              className="group/kofi inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-container)] transition-colors cursor-pointer"
-            >
-              <img
-                src={kofiIcon}
-                alt="Ko-fi"
-                className="w-3.5 h-auto object-contain transition-transform group-hover/kofi:scale-110 drop-shadow-xs"
-              />
-              <span className="font-medium">Support</span>
-            </button>
           </div>
         </div>
       </div>

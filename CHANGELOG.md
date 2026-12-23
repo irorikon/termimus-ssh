@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Version moved to Settings** — the app version is no longer shown in the sidebar footer; see it under Settings → General, where update checks also live.
 - **Compact snippet list** — the snippets panel now lists each snippet as a
   compact row (title plus a one-line command preview), with Run and Paste
   buttons that appear on hover and a right-click menu (Run, Edit, Run in All
@@ -24,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   current session, Run in All Tabs still broadcasts, and Paste still targets
   the current terminal. The snippet editor and package picker now use the same
   field styling as the other dialogs.
+
+### Removed
+
+- **Ko-fi support links** — the Ko-fi buttons in the sidebar and in Settings → General are gone, and the README no longer asks for donations.
 
 ### Fixed
 

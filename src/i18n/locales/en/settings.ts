@@ -40,7 +40,6 @@ export const settingsEn = {
     syncTitle: "Self-Hosted Sync",
     syncDesc: "End-to-end encrypted synchronization across devices via your own self-hosted sync server.",
     viewOnGithub: "View on GitHub",
-    supportKofi: "Support on Ko-fi",
   },
   security: {
     vaultStateTitle: "Vault State & Status",

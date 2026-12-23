@@ -5,7 +5,6 @@ import { useUpdateStore } from "../../stores/useUpdateStore";
 import { SupportedLanguage, SUPPORTED_LANGUAGES } from "../../i18n";
 import { CustomSelect } from "../ui/CustomSelect";
 import { openExternalUrl } from "../../lib/openUrl";
-import kofiIcon from "../../assets/kofi.png";
 
 export function GeneralTab() {
   const { t } = useTranslation();
@@ -159,18 +158,11 @@ export function GeneralTab() {
 
         <div className="mt-5 flex flex-wrap items-center gap-3 border-t border-[var(--border)] pt-4">
           <button
-            onClick={() => openExternalUrl("https://github.com/friczky/termimus")}
+            onClick={() => openExternalUrl("https://github.com/irorikon/termimus-ssh")}
             className="flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-high)] px-3 py-1.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-highest)] transition-colors cursor-pointer"
           >
             <ExternalLink size={12} />
             {t("settings.general.viewOnGithub")}
-          </button>
-          <button
-            onClick={() => openExternalUrl("https://ko-fi.com/friczky")}
-            className="flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-high)] px-3 py-1.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-highest)] transition-colors cursor-pointer"
-          >
-            <img src={kofiIcon} alt="Ko-fi" className="h-3.5 w-3.5 object-contain" />
-            {t("settings.general.supportKofi")}
           </button>
         </div>
       </div>

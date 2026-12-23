@@ -42,7 +42,6 @@ export const settingsZh: typeof settingsEn = {
     syncTitle: "自建中继同步",
     syncDesc: "通过您自建的同步服务器，在多台设备间实现端到端加密数据同步。",
     viewOnGithub: "在 GitHub 上查看",
-    supportKofi: "在 Ko-fi 上赞助支持",
   },
   security: {
     vaultStateTitle: "保险库运行状态",
