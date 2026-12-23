@@ -16,6 +16,8 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /bin/termimus-server .
 # ── Stage 2: Minimal runtime image ──────────────────────────────────────────
 FROM alpine:3.21
 
+LABEL org.opencontainers.image.source="https://github.com"
+
 RUN apk --no-cache add ca-certificates tzdata
 
 WORKDIR /app
