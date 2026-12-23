@@ -2,6 +2,7 @@ pub mod ai;
 pub mod biometric;
 pub mod commands;
 pub mod db;
+pub mod hostimport;
 pub mod pty;
 pub mod serial;
 pub mod sftp;
@@ -99,6 +100,7 @@ pub fn run() {
             commands::sftp_write_file,
             commands::sftp_stat_many,
             commands::local_home_dir,
+            commands::local_drives,
             commands::local_list,
             commands::local_mkdir,
             commands::local_delete,
@@ -121,6 +123,9 @@ pub fn run() {
             commands::ping_hosts,
             commands::known_host_list,
             commands::known_host_delete,
+            commands::host_import_preview,
+            commands::host_import_commit,
+            commands::host_import_read_ssh_config,
             commands::known_host_trust_new_key,
             commands::backup_export,
             commands::backup_import,
