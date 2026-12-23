@@ -58,7 +58,7 @@ jobs:
       - name: Build & Publish Tauri App
         uses: tauri-apps/tauri-action@v1
         env:
-          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: 'Termimus ${{ github.ref_name }}'
