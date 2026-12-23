@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Fewer macOS Keychain prompts** — sync credentials are now read only when Live Sync is enabled or when you open Sync settings or run a sync action, instead of at every launch; Touch ID unlock reads the saved vault key once rather than twice.
 - **Clean snippet commands on save** — saving a snippet now removes leading
   whitespace (for example indentation picked up from a pasted block), and any
   trailing spaces or tabs are reduced to a single space.

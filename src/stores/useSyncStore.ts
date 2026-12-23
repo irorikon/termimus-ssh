@@ -52,6 +52,13 @@ let saveSecretsTimer: ReturnType<typeof setTimeout> | null = null;
 // Secrets found in a pre-v1 localStorage entry, moved to the OS keyring on startup
 let legacySecrets: { authToken: string; syncPassword: string } | null = null;
 
+// The sync secrets live in the OS keyring, which prompts for access on macOS.
+// Read them lazily (opening Sync settings, or before a sync action) instead of
+// unconditionally at app boot, so users who never configured sync — or who only
+// sync on demand — don't get a keychain prompt just for launching the app.
+let secretsLoaded = false;
+let secretsLoadPromise: Promise<void> | null = null;
+
 function getDefaultDeviceName() {
   const platform = navigator.userAgent.includes("Linux")
     ? "Linux"
@@ -111,7 +118,9 @@ export const useSyncStore = create<SyncState>()(
         if (legacySecrets) {
           const legacy = legacySecrets;
           legacySecrets = null;
+          secretsLoaded = true;
           set(legacy);
+          if (!get().serverUrl.trim()) return;
           try {
             await api.syncSecretsSave(legacy.authToken, legacy.syncPassword);
           } catch (e) {
@@ -119,16 +128,27 @@ export const useSyncStore = create<SyncState>()(
           }
           return;
         }
-        try {
-          const secrets = await api.syncSecretsLoad();
-          if (secrets) set({ authToken: secrets.authToken, syncPassword: secrets.syncPassword });
-        } catch (e) {
-          console.warn("[Sync] Could not load secrets from OS keyring:", e);
-          if (get().serverUrl) set({ lastError: String(e) });
+        // Nothing to restore until a sync relay is configured.
+        if (secretsLoaded || !get().serverUrl.trim()) return;
+        if (!secretsLoadPromise) {
+          secretsLoadPromise = (async () => {
+            try {
+              const secrets = await api.syncSecretsLoad();
+              if (secrets) set({ authToken: secrets.authToken, syncPassword: secrets.syncPassword });
+            } catch (e) {
+              console.warn("[Sync] Could not load secrets from OS keyring:", e);
+              if (get().serverUrl) set({ lastError: String(e) });
+            } finally {
+              secretsLoaded = true;
+              secretsLoadPromise = null;
+            }
+          })();
         }
+        await secretsLoadPromise;
       },
 
       testConnection: async () => {
+        await get().loadSecrets();
         const { serverUrl, authToken } = get();
         const cleanUrl = serverUrl.trim().replace(/\/+$/, "");
         if (!cleanUrl) {
@@ -160,6 +180,7 @@ export const useSyncStore = create<SyncState>()(
       },
 
       push: async () => {
+        await get().loadSecrets();
         const { serverUrl, authToken, syncPassword, deviceName, getDeviceId } = get();
         const cleanUrl = serverUrl.trim().replace(/\/+$/, "");
         if (!cleanUrl) throw new Error("Server URL is not configured");
@@ -199,6 +220,7 @@ export const useSyncStore = create<SyncState>()(
       },
 
       pull: async (replaceAll = false) => {
+        await get().loadSecrets();
         const { serverUrl, authToken, syncPassword } = get();
         const cleanUrl = serverUrl.trim().replace(/\/+$/, "");
         if (!cleanUrl) throw new Error("Server URL is not configured");
@@ -234,6 +256,7 @@ export const useSyncStore = create<SyncState>()(
       },
 
       getDevices: async () => {
+        await get().loadSecrets();
         const { serverUrl, authToken } = get();
         const cleanUrl = serverUrl.trim().replace(/\/+$/, "");
         if (!cleanUrl) return [];
@@ -292,7 +315,15 @@ export const useSyncStore = create<SyncState>()(
         return old as unknown as SyncState;
       },
       onRehydrateStorage: () => (state) => {
-        void state?.loadSecrets();
+        // Only hit the OS keyring at boot when Live Sync needs the secrets
+        // immediately. Everything else defers to the first sync action or the
+        // Sync settings page (see loadSecrets).
+        if (
+          state &&
+          (legacySecrets || (state.autoSync && state.serverUrl.trim() !== ""))
+        ) {
+          void state.loadSecrets();
+        }
       },
     }
   )

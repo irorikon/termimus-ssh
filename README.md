@@ -43,6 +43,14 @@ Prebuilt installers for every release are published automatically to the **[GitH
 | 🍎 macOS | `.dmg` | Universal binary — runs natively on both Intel and Apple Silicon |
 | 🪟 Windows | `.msi` / `.exe` | MSI installer or NSIS setup executable |
 
+> **macOS note:** release builds are not yet Developer ID signed or notarized. If macOS says “Termimus is damaged and can’t be opened” after downloading, copy it into Applications and clear the quarantine flag once:
+>
+> ```bash
+> xattr -dr com.apple.quarantine /Applications/Termimus.app
+> ```
+>
+> (Or allow it from System Settings → Privacy & Security → Open Anyway.) Always run the app from Applications rather than the mounted `.dmg`, otherwise macOS asks for Keychain access on every launch.
+
 > Prefer to build from source, or want to contribute? See [Getting Started](#-getting-started) below.
 
 ---
