@@ -27,6 +27,13 @@ interface SidebarProps {
 export function Sidebar({ activeNav, onNavChange }: SidebarProps) {
   const { t } = useTranslation();
   const isUnlocked = useVaultStore((s) => s.isUnlocked);
+  const isEncryptionEnabled = useVaultStore((s) => s.isEncryptionEnabled);
+  const isVaultActive = isEncryptionEnabled && isUnlocked;
+  const vaultStatusLabel = !isEncryptionEnabled
+    ? t("vault.unprotected")
+    : isUnlocked
+      ? t("vault.unlocked")
+      : t("vault.locked");
   const { hosts } = useHostStore();
   const { snippets } = useSnippetStore();
   const hasActiveTunnels = useTunnelStore((s) => s.activeRuleIds.size > 0);
@@ -145,16 +152,22 @@ export function Sidebar({ activeNav, onNavChange }: SidebarProps) {
               <div className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg hover:bg-[var(--surface-container)] cursor-default transition-colors">
                 <CloudCheck
                   size={18}
-                  className={isUnlocked ? "text-[var(--primary)]" : "text-[var(--text-muted)]"}
+                  className={isVaultActive ? "text-[var(--primary)]" : "text-[var(--text-muted)]"}
                 />
                 {/* Static on purpose: an endless CSS animation here keeps the webview
                     rendering every frame for as long as the sidebar is shown. */}
-                {isUnlocked && (
+                {isVaultActive && (
                   <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-[var(--primary)]" />
                 )}
               </div>
-              <span className="ml-2 text-[11px] font-semibold text-[var(--text-primary)] truncate">
-                {isUnlocked ? "Vault Unlocked" : "Vault Locked"}
+              <span
+                className={`ml-2 text-[11px] font-semibold truncate ${
+                  isEncryptionEnabled
+                    ? "text-[var(--text-primary)]"
+                    : "text-[var(--text-muted)]"
+                }`}
+              >
+                {vaultStatusLabel}
               </span>
             </div>
           </div>

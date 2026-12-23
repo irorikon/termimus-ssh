@@ -4,6 +4,7 @@ use aes_gcm::{
 };
 use argon2::{password_hash::rand_core::RngCore, Argon2};
 use rand::rngs::OsRng;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::RwLock;
 use zeroize::Zeroize;
 
@@ -11,17 +12,29 @@ const VERIFY_STRING: &[u8] = b"TERMIMUS_VAULT_OK";
 
 pub struct VaultManager {
     derived_key: RwLock<Option<[u8; 32]>>,
+    /// When false the vault is in explicit "no encryption" mode: there is no
+    /// master password, lock/unlock are no-ops, and secrets are stored as-is.
+    encryption_enabled: AtomicBool,
 }
 
 impl VaultManager {
     pub fn new() -> Self {
         VaultManager {
             derived_key: RwLock::new(None),
+            encryption_enabled: AtomicBool::new(true),
         }
     }
 
+    pub fn encryption_enabled(&self) -> bool {
+        self.encryption_enabled.load(Ordering::SeqCst)
+    }
+
+    pub fn set_encryption_enabled(&self, enabled: bool) {
+        self.encryption_enabled.store(enabled, Ordering::SeqCst);
+    }
+
     pub fn is_unlocked(&self) -> bool {
-        self.derived_key.read().unwrap().is_some()
+        !self.encryption_enabled() || self.derived_key.read().unwrap().is_some()
     }
 
     pub fn lock(&self) {
@@ -108,8 +121,11 @@ impl VaultManager {
     }
 
     /// Export the current derived key as a hex string (for storing in the OS keyring).
-    /// Errors if the vault is currently locked.
+    /// Errors if the vault is currently locked or encryption is disabled.
     pub fn export_key_hex(&self) -> Result<String, String> {
+        if !self.encryption_enabled() {
+            return Err("Vault encryption is disabled".to_string());
+        }
         let key_guard = self.derived_key.read().unwrap();
         let key_bytes = key_guard
             .as_ref()
@@ -154,8 +170,12 @@ impl VaultManager {
         Ok(plaintext)
     }
 
-    /// Encrypt plaintext using AES-256-GCM
+    /// Encrypt plaintext using AES-256-GCM. In no-encryption mode the plaintext
+    /// is returned unchanged with an empty nonce (the caller stores both).
     pub fn encrypt(&self, plaintext: &[u8]) -> Result<(Vec<u8>, Vec<u8>), String> {
+        if !self.encryption_enabled() {
+            return Ok((plaintext.to_vec(), Vec::new()));
+        }
         let key_guard = self.derived_key.read().unwrap();
         let key_bytes = key_guard
             .as_ref()
@@ -164,8 +184,12 @@ impl VaultManager {
         Self::encrypt_with_key(key_bytes, plaintext)
     }
 
-    /// Decrypt ciphertext using AES-256-GCM
+    /// Decrypt ciphertext using AES-256-GCM. In no-encryption mode the stored
+    /// bytes are returned unchanged.
     pub fn decrypt(&self, ciphertext: &[u8], nonce_bytes: &[u8]) -> Result<Vec<u8>, String> {
+        if !self.encryption_enabled() {
+            return Ok(ciphertext.to_vec());
+        }
         let key_guard = self.derived_key.read().unwrap();
         let key_bytes = key_guard
             .as_ref()
@@ -176,5 +200,35 @@ impl VaultManager {
 
     pub fn verification_payload() -> &'static [u8] {
         VERIFY_STRING
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plaintext_mode_round_trips_without_a_key_and_is_always_unlocked() {
+        let vault = VaultManager::new();
+        vault.set_encryption_enabled(false);
+        assert!(vault.is_unlocked());
+        assert!(vault.export_key_hex().is_err());
+        let (stored, nonce) = vault.encrypt(b"secret").unwrap();
+        assert_eq!(stored, b"secret");
+        assert!(nonce.is_empty());
+        assert_eq!(vault.decrypt(&stored, &nonce).unwrap(), b"secret");
+    }
+
+    #[test]
+    fn encrypted_mode_requires_unlock_and_uses_aes() {
+        let vault = VaultManager::new();
+        assert!(!vault.is_unlocked());
+        assert!(vault.encrypt(b"secret").is_err());
+        let salt = VaultManager::generate_salt();
+        vault.set_key(VaultManager::derive_key("pw", &salt).unwrap());
+        assert!(vault.is_unlocked());
+        let (ct, nonce) = vault.encrypt(b"secret").unwrap();
+        assert_ne!(ct, b"secret");
+        assert_eq!(vault.decrypt(&ct, &nonce).unwrap(), b"secret");
     }
 }

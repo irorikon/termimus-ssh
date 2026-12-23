@@ -50,6 +50,8 @@ Prebuilt installers for every release are published automatically to the **[GitH
 > ```
 >
 > (Or allow it from System Settings → Privacy & Security → Open Anyway.) Always run the app from Applications rather than the mounted `.dmg`, otherwise macOS asks for Keychain access on every launch.
+>
+> Sync auth tokens and end-to-end encryption passwords are stored in a sync-owned encrypted file under the app config directory, not the Keychain and not under the vault key. The Keychain is only accessed if you enable **Store master key in OS Keyring** or biometric unlock in Settings → Security & Vault.
 
 > Prefer to build from source, or want to contribute? See [Getting Started](#-getting-started) below.
 
@@ -107,6 +109,7 @@ Prebuilt installers for every release are published automatically to the **[GitH
 
 ### 🔒 Enterprise-Grade Local Security
 - **Zero-Knowledge Vault**: All passwords and keys are encrypted at rest with **AES-256-GCM** using keys derived via **Argon2id**.
+- **Optional Vault Encryption**: Turn Vault Encryption off in Settings → Security & Vault to use Termimus without a master password (saved credentials are then stored unencrypted on this device, and lock/auto-lock/keyring/biometrics are disabled). Turning it back on re-encrypts everything. Sync is unaffected: sync snapshots are always encrypted with the end-to-end encryption password only.
 - **OS Keyring Integration**: Optional silent auto-unlock on launch using your desktop's secure credential store (**KWallet / GNOME Secret Service** on Linux, **macOS Keychain**, or **Windows Credential Manager**).
 - **Configurable Auto-Lock**: Automatically lock the vault and zero out memory after 15m/1h of inactivity or on window focus loss.
 - **TOFU Host-Key Verification**: Trust-On-First-Use host key fingerprinting with hard rejection on key mismatch across SSH, SFTP, and tunnels to shield against Man-in-the-Middle (MITM) attacks.
@@ -114,7 +117,7 @@ Prebuilt installers for every release are published automatically to the **[GitH
 ### ☁️ Self-Hosted Multi-Device Sync
 - **Zero-Knowledge Relay**: Self-host our ultra-lightweight Go sync server (`server/`) with Docker.
 - **Real-Time WebSocket Sync**: Connected devices receive instant push notifications when changes occur on another machine.
-- **Safe Merging**: Sync merges incoming updates without overwriting locally trusted server fingerprints.
+- **Safe Merging**: Sync merges incoming updates without overwriting locally trusted server fingerprints. The snapshot is plaintext in memory and encrypted with the end-to-end encryption password only before upload; each device re-encodes credentials for its own vault mode (encryption on or off), and sync never changes the vault switch.
 
 ---
 
@@ -245,7 +248,7 @@ Termimus enforces defense-in-depth principles:
 | **Host Key Integrity** | TOFU / SHA-256 | Strict fingerprint validation on every connection; mismatches abort immediately to prevent MITM attacks. |
 | **Memory Hygiene** | Zeroization | Derived keys stored in memory are zeroized on vault lock using `zeroize`. |
 | **OS Keyring** | System Keyring | Derived key is securely delegated to KWallet, GNOME Secret Service, macOS Keychain, or Windows Credential Manager. |
-| **Blind Sync** | E2EE Envelope | Server accepts only version 2 encrypted bundles; zero plaintext leakage. |
+| **Blind Sync** | E2EE Envelope | Server accepts only version 2 encrypted bundles. The whole sync snapshot is encrypted with the end-to-end encryption password (Argon2id + AES-256-GCM) before upload; each device re-encodes credentials for its own vault mode, and sync never changes the vault switch. |
 | **AI Copilot Privacy** | Redaction + Vault | Private keys, tokens, and passwords are stripped from terminal context before it reaches the AI provider; provider API keys are stored as AES-256-GCM vault credentials. |
 
 ---

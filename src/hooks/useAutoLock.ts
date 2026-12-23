@@ -8,13 +8,13 @@ const IDLE_TIMEOUTS: Partial<Record<AutoLockPolicy, number>> = {
 };
 
 export function useAutoLock() {
-  const { isUnlocked, autoLock } = useVaultStore();
+  const { isUnlocked, isEncryptionEnabled, autoLock } = useVaultStore();
   const { autoLockPolicy } = useSettingsStore();
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // ── 1. Idle detection timer (15min / 1hour) ──────────────────────────────
   useEffect(() => {
-    if (!isUnlocked) {
+    if (!isUnlocked || !isEncryptionEnabled) {
       if (timerRef.current) clearTimeout(timerRef.current);
       return;
     }
@@ -41,11 +41,11 @@ export function useAutoLock() {
       if (timerRef.current) clearTimeout(timerRef.current);
       events.forEach((ev) => window.removeEventListener(ev, resetTimer));
     };
-  }, [isUnlocked, autoLockPolicy, autoLock]);
+  }, [isUnlocked, isEncryptionEnabled, autoLockPolicy, autoLock]);
 
   // ── 2. On focus loss policy ──────────────────────────────────────────────
   useEffect(() => {
-    if (!isUnlocked || autoLockPolicy !== "on_focus_loss") return;
+    if (!isUnlocked || !isEncryptionEnabled || autoLockPolicy !== "on_focus_loss") return;
 
     function handleBlur() {
       autoLock();
@@ -53,11 +53,11 @@ export function useAutoLock() {
 
     window.addEventListener("blur", handleBlur);
     return () => window.removeEventListener("blur", handleBlur);
-  }, [isUnlocked, autoLockPolicy, autoLock]);
+  }, [isUnlocked, isEncryptionEnabled, autoLockPolicy, autoLock]);
 
   // ── 3. On close / unload policy ──────────────────────────────────────────
   useEffect(() => {
-    if (autoLockPolicy === "never") return;
+    if (autoLockPolicy === "never" || !isEncryptionEnabled) return;
 
     function handleUnload() {
       // Lock the in-memory vault when the tab/window is closing.
@@ -69,5 +69,5 @@ export function useAutoLock() {
 
     window.addEventListener("beforeunload", handleUnload);
     return () => window.removeEventListener("beforeunload", handleUnload);
-  }, [autoLockPolicy]);
+  }, [autoLockPolicy, isEncryptionEnabled]);
 }

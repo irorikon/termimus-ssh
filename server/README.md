@@ -4,8 +4,9 @@ A lightweight, zero-knowledge, self-hosted synchronization relay server for **Te
 
 ## 🔒 Zero-Knowledge Security Architecture
 
-- **End-to-End Encryption (E2EE)**: All hosts, host groups, snippets, snippet packages, tunnels, and credentials are encrypted on your local client device using **AES-256-GCM** with a key derived from your Master Password via **Argon2id**.
-- **Blind Relay**: The server only receives, stores, and relays encrypted ciphertext bundles (`EncryptedBackupEnvelope`). It **never** has access to your master password or encryption keys. The payload schema is owned by the desktop client, so new data types such as snippet packages and their deletion tombstones travel inside the same v2 envelope with no server-side schema change.
+- **End-to-End Encryption (E2EE)**: The sync snapshot is plaintext in memory and encrypted as a whole on the client with **AES-256-GCM** using a key derived from the End-to-End Encryption Password via **Argon2id**. Local vaults may additionally use a master password or run without vault encryption; the sync layer is independent of that choice and never changes the vault switch. On pull, each device re-encodes credentials for its own local vault mode (or stores them without vault encryption).
+- **Blind Relay**: The server only receives, stores, and relays encrypted ciphertext bundles (`EncryptedBackupEnvelope`). It **never** has access to your end-to-end encryption password, master password, or encryption keys. The payload schema is owned by the desktop client, so new data types such as snippet packages and their deletion tombstones travel inside the same v2 envelope with no server-side schema change.
+- **TLS vs. E2EE**: TLS (for example via a Caddy/Nginx reverse proxy) protects the transport, URLs, and auth token, but is not what protects your data. The snapshot remains E2EE at the payload layer, and no client TLS certificate is used for data encryption.
 - **Privacy First**: If your server VPS is ever compromised, the attacker only acquires encrypted blobs with zero access to your servers, SSH private keys, or passwords.
 - **Real-Time WebSockets**: Connected devices receive immediate push notifications when changes occur on another device.
 

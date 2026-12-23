@@ -114,6 +114,7 @@ export interface Folder {
 export interface VaultStatus {
   is_initialized: boolean;
   is_unlocked: boolean;
+  encryption_enabled: boolean;
 }
 
 export interface ConnectedDevice {
@@ -368,6 +369,9 @@ export const api = {
   changeVaultPassword: (oldPassword: string, newPassword: string) =>
     invoke<void>("vault_change_password", { oldPassword, newPassword }),
   resetVault: () => invoke<void>("vault_reset"),
+  disableVaultEncryption: () => invoke<void>("vault_encryption_disable"),
+  enableVaultEncryption: (password: string) =>
+    invoke<void>("vault_encryption_enable", { password }),
 
   // Hosts
   listHosts: () => invoke<Host[]>("host_list"),
@@ -609,7 +613,8 @@ export const api = {
       serverUrl,
       authToken: authToken?.trim() || null,
     }),
-  // Sync auth token + E2EE passphrase, kept in the OS keyring
+  // Sync auth token + end-to-end encryption password, stored in a sync-owned local encrypted
+  // file independent of the vault key and OS keyring.
   syncSecretsSave: (authToken: string, syncPassword: string) =>
     invoke<void>("sync_secrets_save", { authToken, syncPassword }),
   syncSecretsLoad: () =>

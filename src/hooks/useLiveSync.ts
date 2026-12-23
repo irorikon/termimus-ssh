@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useSyncStore } from "../stores/useSyncStore";
+import { useVaultStore } from "../stores/useVaultStore";
 import { parseSyncEvents } from "../lib/syncEvents";
 
 /**
@@ -13,12 +14,16 @@ export function useLiveSync() {
   const authToken = useSyncStore((s) => s.authToken);
   const getDeviceId = useSyncStore((s) => s.getDeviceId);
   const pull = useSyncStore((s) => s.pull);
+  const isVaultUnlocked = useVaultStore((s) => s.isUnlocked);
 
   const pullRef = useRef(pull);
   pullRef.current = pull;
 
   useEffect(() => {
-    if (!autoSync || !serverUrl) return;
+    // When vault encryption is on, pushing/pulling credentials needs the local
+    // vault unlocked so they can be read/re-encoded; with encryption off this
+    // is always true and Live Sync runs immediately.
+    if (!autoSync || !serverUrl || !isVaultUnlocked) return;
 
     const cleanUrl = serverUrl.trim().replace(/\/+$/, "");
     if (!cleanUrl) return;
@@ -93,5 +98,5 @@ export function useLiveSync() {
         socket.close();
       }
     };
-  }, [autoSync, serverUrl, authToken, getDeviceId]);
+  }, [autoSync, serverUrl, authToken, getDeviceId, isVaultUnlocked]);
 }

@@ -5,6 +5,8 @@ import { useSettingsStore } from "./useSettingsStore";
 interface VaultState {
   isInitialized: boolean;
   isUnlocked: boolean;
+  /** False in explicit no-encryption mode: no master password, no lock/unlock. */
+  isEncryptionEnabled: boolean;
   /** Whether the setup/unlock prompt is shown. Cancellable once the vault
    *  exists; the user can reopen it from Settings > Security & Vault. */
   isUnlockPromptOpen: boolean;
@@ -23,6 +25,8 @@ interface VaultState {
   setup: (password: string) => Promise<void>;
   unlock: (password: string) => Promise<void>;
   unlockWithBiometric: () => Promise<boolean>;
+  disableEncryption: () => Promise<void>;
+  enableEncryption: (password: string) => Promise<void>;
   lock: () => Promise<void>;
   lockApp: () => Promise<void>;
   autoLock: () => Promise<void>;
@@ -30,9 +34,15 @@ interface VaultState {
   closeUnlockPrompt: () => void;
 }
 
+// Set when a keyring auto-unlock attempt found no usable entry: the next
+// manual unlock should refresh the stored key instead of leaving biometrics
+// permanently broken. Avoids rewriting the keychain on every normal unlock.
+let keyringNeedsRefresh = false;
+
 export const useVaultStore = create<VaultState>((set, get) => ({
   isInitialized: false,
   isUnlocked: false,
+  isEncryptionEnabled: true,
   isUnlockPromptOpen: true,
   isUnlockPromptDismissable: false,
   isAppLocked: false,
@@ -47,20 +57,28 @@ export const useVaultStore = create<VaultState>((set, get) => ({
         api.getVaultStatus(),
         api.isVaultBiometricSupported().catch(() => false),
       ]);
+      const encryptionEnabled = status.encryption_enabled ?? true;
 
       // If vault is initialized but locked, attempt silent unlock via OS keyring
       // before surfacing the password modal to the user. Skipped while the app
       // is manually locked: returning from the lock screen must be a conscious
       // authentication (password/biometric), never a silent keyring hit.
-      if (status.is_initialized && !status.is_unlocked && !get().isAppLocked) {
+      if (
+        encryptionEnabled &&
+        status.is_initialized &&
+        !status.is_unlocked &&
+        !get().isAppLocked
+      ) {
         const { useOsKeyring } = useSettingsStore.getState();
         if (useOsKeyring) {
           try {
             const unlocked = await api.unlockVaultKeyring();
             if (unlocked) {
+              keyringNeedsRefresh = false;
               set({
                 isInitialized: true,
                 isUnlocked: true,
+                isEncryptionEnabled: true,
                 isUnlockPromptOpen: false,
                 isLoading: false,
                 error: null,
@@ -68,18 +86,24 @@ export const useVaultStore = create<VaultState>((set, get) => ({
               });
               return;
             }
+            keyringNeedsRefresh = true;
           } catch {
             // Keyring unavailable or entry missing — fall through to password modal.
           }
         }
       }
 
+      if (!encryptionEnabled) keyringNeedsRefresh = false;
       set((state) => ({
-        isInitialized: status.is_initialized,
-        isUnlocked: status.is_unlocked,
+        isInitialized: encryptionEnabled ? status.is_initialized : true,
+        isUnlocked: encryptionEnabled ? status.is_unlocked : true,
+        isEncryptionEnabled: encryptionEnabled,
+        isAppLocked: encryptionEnabled ? state.isAppLocked : false,
         // A missing vault can only be created through the setup prompt, so
         // force it open even if the user dismissed the prompt earlier.
-        isUnlockPromptOpen: !status.is_initialized || state.isUnlockPromptOpen,
+        isUnlockPromptOpen: encryptionEnabled
+          ? !status.is_initialized || state.isUnlockPromptOpen
+          : false,
         isLoading: false,
         error: null,
         isBiometricSupported: biometricSupported,
@@ -93,17 +117,12 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     set({ error: null });
     try {
       await api.setupVault(password);
-      set({ isInitialized: true, isUnlocked: true, isUnlockPromptOpen: false });
-
-      // Auto-save to keyring if the user has keyring or biometrics enabled.
-      const { useOsKeyring, useBiometrics } = useSettingsStore.getState();
-      if (useOsKeyring || useBiometrics) {
-        try {
-          await api.saveVaultKeyring();
-        } catch {
-          // Non-fatal — keyring save failure shouldn't block vault setup.
-        }
-      }
+      set({
+        isInitialized: true,
+        isUnlocked: true,
+        isEncryptionEnabled: true,
+        isUnlockPromptOpen: false,
+      });
     } catch (e) {
       set({ error: String(e) });
       throw e;
@@ -114,11 +133,18 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     set({ error: null });
     try {
       await api.unlockVault(password);
-      set({ isUnlocked: true, isAppLocked: false, isUnlockPromptOpen: false });
+      set({
+        isUnlocked: true,
+        isAppLocked: false,
+        isUnlockPromptOpen: false,
+      });
 
-      // Refresh keyring entry after a successful manual unlock.
+      // Only refresh the keyring entry if a previous keyring unlock failed
+      // (missing/stale), never on every ordinary unlock: rewriting the entry
+      // triggers another OS keychain prompt on macOS.
       const { useOsKeyring, useBiometrics } = useSettingsStore.getState();
-      if (useOsKeyring || useBiometrics) {
+      if (keyringNeedsRefresh && (useOsKeyring || useBiometrics)) {
+        keyringNeedsRefresh = false;
         try {
           await api.saveVaultKeyring();
         } catch {
@@ -136,10 +162,47 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     try {
       const unlocked = await api.unlockVaultBiometric();
       if (unlocked) {
+        keyringNeedsRefresh = false;
         set({ isUnlocked: true, isAppLocked: false, isUnlockPromptOpen: false, error: null });
-        return true;
+          return true;
       }
       return false;
+    } catch (e) {
+      set({ error: String(e) });
+      throw e;
+    }
+  },
+
+  disableEncryption: async () => {
+    set({ error: null });
+    try {
+      await api.disableVaultEncryption();
+      keyringNeedsRefresh = false;
+      set({
+        isEncryptionEnabled: false,
+        isInitialized: true,
+        isUnlocked: true,
+        isAppLocked: false,
+        isUnlockPromptOpen: false,
+      });
+    } catch (e) {
+      set({ error: String(e) });
+      throw e;
+    }
+  },
+
+  enableEncryption: async (password: string) => {
+    set({ error: null });
+    try {
+      await api.enableVaultEncryption(password);
+      keyringNeedsRefresh = false;
+      set({
+        isEncryptionEnabled: true,
+        isInitialized: true,
+        isUnlocked: true,
+        isAppLocked: false,
+        isUnlockPromptOpen: false,
+      });
     } catch (e) {
       set({ error: String(e) });
       throw e;
@@ -149,6 +212,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   // Manual lock from the UI buttons: the vault locks immediately and the app
   // returns to normal view. The unlock prompt opens only on demand.
   lock: async () => {
+    if (!get().isEncryptionEnabled) return;
     await api.lockVault();
     set({ isUnlocked: false, isUnlockPromptOpen: false });
   },
@@ -158,6 +222,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   // touch SSH/SFTP/tunnel sessions or terminal buffers — remote tasks keep
   // running while the user is away.
   lockApp: async () => {
+    if (!get().isEncryptionEnabled) return;
     await api.lockVault();
     set({ isAppLocked: true, isUnlocked: false, isUnlockPromptOpen: false });
   },
@@ -166,6 +231,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   // surface the unlock prompt for when they return. Still cancellable in
   // session; secrets stay locked either way.
   autoLock: async () => {
+    if (!get().isEncryptionEnabled) return;
     await api.lockVault();
     set({
       isUnlocked: false,
@@ -174,7 +240,9 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     });
   },
 
-  openUnlockPrompt: () =>
-    set({ isUnlockPromptOpen: true, isUnlockPromptDismissable: true }),
+  openUnlockPrompt: () => {
+    if (!get().isEncryptionEnabled) return;
+    set({ isUnlockPromptOpen: true, isUnlockPromptDismissable: true });
+  },
   closeUnlockPrompt: () => set({ isUnlockPromptOpen: false }),
 }));

@@ -1,4 +1,5 @@
-use crate::db::models::{Folder, Host, HostInput, Credential, KeychainItem, KeychainKeyInput, KeychainIdentityInput, PortForwardRule, PortForwardInput, ForwardType, Snippet, SnippetInput, KnownHost, BackupBundle, EncryptedBackupEnvelope, ImportSummary, WorkspacePreset, WorkspacePresetInput, AiProvider, AiProviderInput};
+use crate::db::models::{Folder, Host, HostInput, Credential, KeychainItem, KeychainKeyInput, KeychainIdentityInput, PortForwardRule, PortForwardInput, ForwardType, Snippet, SnippetInput, KnownHost, BackupBundle, EncryptedBackupEnvelope, ImportSummary, SyncCredential, SyncSnapshot, SYNC_SNAPSHOT_FORMAT_VERSION, WorkspacePreset, WorkspacePresetInput, AiProvider, AiProviderInput};
+use crate::sync_secrets::{self, SyncSecrets};
 use crate::db::Database;
 use crate::pty::PtyManager;
 use crate::serial::SerialManager;
@@ -30,26 +31,39 @@ pub struct AppState {
 pub struct VaultStatus {
     pub is_initialized: bool,
     pub is_unlocked: bool,
+    pub encryption_enabled: bool,
 }
 
 #[tauri::command]
 pub fn vault_status(state: State<AppState>) -> Result<VaultStatus, String> {
-    let is_initialized = state
-        .db
-        .get_vault_meta("salt")
-        .map_err(|e| e.to_string())?
-        .is_some();
+    let encryption_enabled = state.vault.encryption_enabled();
+    let is_initialized = if encryption_enabled {
+        state
+            .db
+            .get_vault_meta("salt")
+            .map_err(|e| e.to_string())?
+            .is_some()
+    } else {
+        // No-encryption mode needs no setup; the vault is always usable.
+        true
+    };
     let is_unlocked = state.vault.is_unlocked();
     Ok(VaultStatus {
         is_initialized,
         is_unlocked,
+        encryption_enabled,
     })
 }
 
+const MIN_MASTER_PASSWORD_LEN: usize = 6;
+
 #[tauri::command]
 pub fn vault_setup(state: State<AppState>, password: String) -> Result<(), String> {
-    if password.len() < 4 {
-        return Err("Password must be at least 4 characters long".to_string());
+    if !state.vault.encryption_enabled() {
+        return Err("Vault encryption is disabled. Enable it in Settings > Security & Vault first.".to_string());
+    }
+    if password.len() < MIN_MASTER_PASSWORD_LEN {
+        return Err(format!("Password must be at least {MIN_MASTER_PASSWORD_LEN} characters long"));
     }
     let salt = VaultManager::generate_salt();
     let key = VaultManager::derive_key(&password, &salt)?;
@@ -75,6 +89,9 @@ pub fn vault_setup(state: State<AppState>, password: String) -> Result<(), Strin
 
 #[tauri::command]
 pub fn vault_unlock(state: State<AppState>, password: String) -> Result<bool, String> {
+    if !state.vault.encryption_enabled() {
+        return Ok(true);
+    }
     let salt = state
         .db
         .get_vault_meta("salt")
@@ -107,7 +124,120 @@ pub fn vault_unlock(state: State<AppState>, password: String) -> Result<bool, St
 
 #[tauri::command]
 pub fn vault_lock(state: State<AppState>) -> Result<(), String> {
+    if !state.vault.encryption_enabled() {
+        return Ok(());
+    }
     state.vault.lock();
+    Ok(())
+}
+
+/// Turn vault encryption off: requires an unlocked vault, decrypts every
+/// stored credential (and the stored sync secrets) into plaintext, and removes
+/// the salt/verifier. The UI warns before calling this.
+#[tauri::command]
+pub fn vault_encryption_disable(state: State<AppState>) -> Result<(), String> {
+    vault_encryption_disable_impl(&state)
+}
+
+fn vault_encryption_disable_impl(state: &AppState) -> Result<(), String> {
+    if !state.vault.encryption_enabled() {
+        return Ok(());
+    }
+    // A fresh vault has no salt/verifier to unlock, so choosing "skip
+    // encryption" before setup must not require an unlock first. An
+    // initialized vault still needs to be unlocked to decrypt its credentials.
+    let initialized = state.db.vault_initialized().map_err(|e| e.to_string())?;
+    if initialized && !state.vault.is_unlocked() {
+        return Err("Unlock the vault before disabling encryption.".to_string());
+    }
+
+    let updated_credentials = if initialized {
+        let now = Utc::now().to_rfc3339();
+        let credentials = state.db.list_credentials().map_err(|e| e.to_string())?;
+        let mut updated_credentials = Vec::with_capacity(credentials.len());
+        for mut cred in credentials {
+            let plain = state.vault.decrypt(&cred.ciphertext, &cred.nonce)?;
+            cred.ciphertext = plain;
+            cred.nonce = Vec::new();
+            if let (Some(ct), Some(nonce)) = (cred.passphrase_ciphertext.take(), cred.passphrase_nonce.take()) {
+                let plain_pp = state.vault.decrypt(&ct, &nonce)?;
+                cred.passphrase_ciphertext = Some(plain_pp);
+                cred.passphrase_nonce = Some(Vec::new());
+            }
+            cred.updated_at = now.clone();
+            updated_credentials.push(cred);
+        }
+        updated_credentials
+    } else {
+        Vec::new()
+    };
+
+    state
+        .db
+        .set_vault_encryption_disabled(&updated_credentials)
+        .map_err(|e| e.to_string())?;
+
+    state.vault.lock();
+    state.vault.set_encryption_enabled(false);
+    // Only an initialized vault can have a stored key to remove.
+    if initialized {
+        let _ = vault_keyring_clear();
+    }
+    Ok(())
+}
+
+/// Turn vault encryption back on with a new master password: encrypts every
+/// stored plaintext credential (and sync secrets) with a fresh Argon2id key.
+#[tauri::command]
+pub fn vault_encryption_enable(state: State<AppState>, password: String) -> Result<(), String> {
+    vault_encryption_enable_impl(&state, password)
+}
+
+fn vault_encryption_enable_impl(state: &AppState, password: String) -> Result<(), String> {
+    if state.vault.encryption_enabled() {
+        return Ok(());
+    }
+    if password.len() < MIN_MASTER_PASSWORD_LEN {
+        return Err(format!("Password must be at least {MIN_MASTER_PASSWORD_LEN} characters long"));
+    }
+
+    let salt = VaultManager::generate_salt();
+    let key = VaultManager::derive_key(&password, &salt)?;
+
+    let now = Utc::now().to_rfc3339();
+    let credentials = state.db.list_credentials().map_err(|e| e.to_string())?;
+    let mut updated_credentials = Vec::with_capacity(credentials.len());
+    for mut cred in credentials {
+        let (ct, nonce) = VaultManager::encrypt_with_key(&key, &cred.ciphertext)?;
+        cred.ciphertext = ct;
+        cred.nonce = nonce;
+        if let Some(plain_pp) = cred.passphrase_ciphertext.take() {
+            let (pct, pnonce) = VaultManager::encrypt_with_key(&key, &plain_pp)?;
+            cred.passphrase_ciphertext = Some(pct);
+            cred.passphrase_nonce = Some(pnonce);
+        }
+        cred.updated_at = now.clone();
+        updated_credentials.push(cred);
+    }
+
+    let (verifier_ct, verifier_nonce) =
+        VaultManager::encrypt_with_key(&key, VaultManager::verification_payload())?;
+    // Switch in-memory mode before committing: if a concurrent command runs
+    // between the commit and the mode flag it would treat the new ciphertext
+    // as plaintext. Failing AES decryption is safer than returning garbage.
+    state.vault.set_key(key);
+    state.vault.set_encryption_enabled(true);
+    if let Err(e) = state.db.set_vault_encryption_enabled(
+        &salt,
+        &verifier_ct,
+        &verifier_nonce,
+        &updated_credentials,
+    ) {
+        state.vault.lock();
+        state.vault.set_encryption_enabled(false);
+        return Err(e.to_string());
+    }
+    let _ = vault_keyring_clear();
     Ok(())
 }
 
@@ -122,6 +252,9 @@ const KEYRING_USER: &str = "vault-derived-key";
 /// The vault MUST be unlocked before calling this.
 #[tauri::command]
 pub fn vault_keyring_save(state: State<AppState>) -> Result<(), String> {
+    if !state.vault.encryption_enabled() {
+        return Err("Vault encryption is disabled; OS keyring storage is unavailable.".to_string());
+    }
     if !state.vault.is_unlocked() {
         return Err("Vault is locked — unlock it first before enabling OS Keyring.".to_string());
     }
@@ -147,6 +280,9 @@ pub(crate) enum KeyringUnlock {
 
 /// Internal helper to unlock the vault from a stored OS Keyring entry.
 pub(crate) fn unlock_from_keyring_internal(state: &AppState) -> Result<KeyringUnlock, String> {
+    if !state.vault.encryption_enabled() {
+        return Ok(KeyringUnlock::NoEntry);
+    }
     let entry = KeyringEntry::new(KEYRING_SERVICE, KEYRING_USER)
         .map_err(|e| format!("Keyring init failed: {e}"))?;
 
@@ -204,7 +340,10 @@ pub fn vault_keyring_unlock(state: State<AppState>) -> Result<bool, String> {
 
 /// Check if a vault key is currently stored in the OS keyring.
 #[tauri::command]
-pub fn vault_keyring_has_key() -> Result<bool, String> {
+pub fn vault_keyring_has_key(state: State<AppState>) -> Result<bool, String> {
+    if !state.vault.encryption_enabled() {
+        return Ok(false);
+    }
     let entry = KeyringEntry::new(KEYRING_SERVICE, KEYRING_USER)
         .map_err(|e| format!("Keyring init failed: {e}"))?;
     match entry.get_password() {
@@ -231,6 +370,9 @@ pub async fn vault_biometric_supported() -> bool {
 /// using the key persisted in the OS keyring.
 #[tauri::command]
 pub async fn vault_biometric_unlock(state: State<'_, AppState>) -> Result<bool, String> {
+    if !state.vault.encryption_enabled() {
+        return Err("Vault encryption is disabled; there is no vault to unlock.".to_string());
+    }
     // Off the async runtime: on Windows `is_supported()` blocks on
     // `CheckAvailabilityAsync().join()`.
     let supported = tokio::task::spawn_blocking(crate::biometric::is_supported)
@@ -287,8 +429,11 @@ pub fn vault_change_password(
     old_password: String,
     new_password: String,
 ) -> Result<(), String> {
-    if new_password.len() < 4 {
-        return Err("New password must be at least 4 characters.".to_string());
+    if !state.vault.encryption_enabled() {
+        return Err("Vault encryption is disabled. Enable it first to set a master password.".to_string());
+    }
+    if new_password.len() < MIN_MASTER_PASSWORD_LEN {
+        return Err(format!("New password must be at least {MIN_MASTER_PASSWORD_LEN} characters."));
     }
 
     // 1. Verify old password against stored verifier.
@@ -357,7 +502,9 @@ pub fn vault_change_password(
     let (new_verifier_ct, new_verifier_nonce) =
         VaultManager::encrypt_with_key(&new_key, VaultManager::verification_payload())?;
 
-    // 5. Atomically commit salt, verifiers, and re-encrypted credentials in one SQLite transaction.
+    // 5. Atomically commit salt, verifiers and re-encrypted credentials in one
+    // SQLite transaction. Sync config lives in its own store, so it does not
+    // need to be re-encrypted here.
     state
         .db
         .rekey_vault(
@@ -382,11 +529,21 @@ pub fn vault_change_password(
 /// keys and passwords stored in the vault are permanently lost.
 #[tauri::command]
 pub fn vault_reset(state: State<AppState>) -> Result<(), String> {
+    let was_enabled = state.vault.encryption_enabled();
     state.vault.lock();
     // Clear keyring entry.
     let _ = vault_keyring_clear();
     // Wipe all credential data and vault meta.
     state.db.reset_vault().map_err(|e| e.to_string())?;
+    // Preserve the no-encryption choice across Reset: deleting all metadata
+    // must not silently switch the vault back into encrypted mode.
+    if !was_enabled {
+        state
+            .db
+            .set_vault_meta(crate::db::VAULT_ENCRYPTION_ENABLED_KEY, b"0")
+            .map_err(|e| e.to_string())?;
+    }
+    state.vault.set_encryption_enabled(was_enabled);
     Ok(())
 }
 
@@ -1845,32 +2002,153 @@ pub fn host_import_commit(
 /// a plain `BackupBundle`.
 #[tauri::command]
 pub fn backup_export(state: State<AppState>, passphrase: Option<String>) -> Result<String, String> {
+    let encrypted_outer = matches!(
+        passphrase.as_deref().map(str::trim),
+        Some(pw) if !pw.is_empty()
+    );
+    // With vault encryption off, stored credentials are plaintext; require an
+    // outer passphrase so a backup file never silently contains plaintext keys.
+    if !encrypted_outer && !state.db.vault_encryption_enabled().map_err(|e| e.to_string())? {
+        return Err(
+            "Vault encryption is disabled. Enter a backup passphrase to encrypt this backup file."
+                .to_string(),
+        );
+    }
     let bundle = state.db.export_backup_bundle("0.1.0").map_err(|e| e.to_string())?;
-    let bundle_json = serde_json::to_string_pretty(&bundle)
-        .map_err(|e| format!("Failed to serialize backup bundle: {e}"))?;
 
     match passphrase {
-        Some(ref pw) if !pw.trim().is_empty() => {
-            let (ciphertext, salt, nonce) =
-                VaultManager::encrypt_with_passphrase(bundle_json.as_bytes(), pw.trim())
-                    .map_err(|e| format!("Backup encryption failed: {e}"))?;
-
-            let envelope = EncryptedBackupEnvelope {
-                format_version: 2,
-                encrypted: true,
-                app_version: bundle.app_version,
-                exported_at: bundle.exported_at,
-                kdf: "argon2id".to_string(),
-                salt,
-                nonce,
-                ciphertext,
-            };
-
-            serde_json::to_string_pretty(&envelope)
-                .map_err(|e| format!("Failed to serialize encrypted envelope: {e}"))
-        }
-        _ => Ok(bundle_json),
+        Some(ref pw) if !pw.trim().is_empty() => encrypt_backup_bundle(&bundle, pw.trim()),
+        _ => serde_json::to_string_pretty(&bundle)
+            .map_err(|e| format!("Failed to serialize backup bundle: {e}")),
     }
+}
+
+/// Wrap serialized plaintext in the passphrase-encrypted v2 outer envelope.
+/// Both backup files and sync snapshots use this same envelope; the payload
+/// inside is opaque to the relay.
+fn encrypt_payload_envelope(
+    plaintext: &[u8],
+    passphrase: &str,
+    app_version: &str,
+    exported_at: &str,
+) -> Result<String, String> {
+    let (ciphertext, salt, nonce) =
+        VaultManager::encrypt_with_passphrase(plaintext, passphrase.trim())
+            .map_err(|e| format!("Encryption failed: {e}"))?;
+
+    let envelope = EncryptedBackupEnvelope {
+        format_version: 2,
+        encrypted: true,
+        app_version: app_version.to_string(),
+        exported_at: exported_at.to_string(),
+        kdf: "argon2id".to_string(),
+        salt,
+        nonce,
+        ciphertext,
+    };
+
+    serde_json::to_string_pretty(&envelope)
+        .map_err(|e| format!("Failed to serialize encrypted envelope: {e}"))
+}
+
+/// Wrap a backup bundle in the passphrase-encrypted v2 outer envelope.
+fn encrypt_backup_bundle(bundle: &BackupBundle, passphrase: &str) -> Result<String, String> {
+    let bundle_json = serde_json::to_string_pretty(bundle)
+        .map_err(|e| format!("Failed to serialize backup bundle: {e}"))?;
+    encrypt_payload_envelope(
+        bundle_json.as_bytes(),
+        passphrase,
+        &bundle.app_version,
+        &bundle.exported_at,
+    )
+    .map_err(|e| e.replace("Encryption failed", "Backup encryption failed"))
+}
+
+/// Encrypt a plaintext sync snapshot with the end-to-end encryption password only. The local
+/// vault mode/key plays no part in this step.
+fn encrypt_sync_snapshot(snapshot: &SyncSnapshot, passphrase: &str) -> Result<String, String> {
+    let json = serde_json::to_vec(snapshot)
+        .map_err(|e| format!("Failed to serialize sync snapshot: {e}"))?;
+    encrypt_payload_envelope(
+        &json,
+        passphrase,
+        &snapshot.app_version,
+        &snapshot.exported_at,
+    )
+    .map_err(|e| e.replace("Encryption failed", "Sync encryption failed"))
+}
+
+/// Build the plaintext sync snapshot that `sync_push` will encrypt. Credentials
+/// are decrypted into memory here; the local vault is only used to read them
+/// and is never serialized or modified. The result must only exist in memory
+/// and inside the sync-passphrase-encrypted envelope.
+fn export_sync_snapshot(state: &AppState) -> Result<SyncSnapshot, String> {
+    let bundle = state
+        .db
+        .export_backup_bundle(env!("CARGO_PKG_VERSION"))
+        .map_err(|e| e.to_string())?;
+    if state.vault.encryption_enabled()
+        && !state.vault.is_unlocked()
+        && !bundle.credentials.is_empty()
+    {
+        return Err("Vault is locked. Unlock the vault to sync credentials.".to_string());
+    }
+    let mut credentials = Vec::with_capacity(bundle.credentials.len());
+    for cred in &bundle.credentials {
+        let secret = match state.vault.decrypt(&cred.ciphertext, &cred.nonce) {
+            Ok(secret) => secret,
+            Err(e) => {
+                // An orphaned/corrupted credential must not block syncing the
+                // rest of the database.
+                eprintln!(
+                    "[Sync] Warning: skipping undecryptable credential during export (id: {}): {}",
+                    cred.id, e
+                );
+                continue;
+            }
+        };
+        let passphrase = match (&cred.passphrase_ciphertext, &cred.passphrase_nonce) {
+            (Some(ct), Some(nonce)) => match state.vault.decrypt(ct, nonce) {
+                Ok(passphrase) => Some(passphrase),
+                Err(e) => {
+                    eprintln!(
+                        "[Sync] Warning: skipping credential with unreadable passphrase during export (id: {}): {}",
+                        cred.id, e
+                    );
+                    continue;
+                }
+            },
+            _ => None,
+        };
+        credentials.push(SyncCredential {
+            id: cred.id.clone(),
+            kind: cred.kind.clone(),
+            secret,
+            passphrase,
+            name: cred.name.clone(),
+            key_type: cred.key_type.clone(),
+            public_key: cred.public_key.clone(),
+            fingerprint: cred.fingerprint.clone(),
+            username: cred.username.clone(),
+            created_at: cred.created_at.clone(),
+            updated_at: cred.updated_at.clone(),
+        });
+    }
+    Ok(SyncSnapshot {
+        sync_format_version: SYNC_SNAPSHOT_FORMAT_VERSION,
+        app_version: bundle.app_version,
+        exported_at: bundle.exported_at,
+        folders: bundle.folders,
+        snippet_folders: bundle.snippet_folders,
+        credentials,
+        hosts: bundle.hosts,
+        port_forwards: bundle.port_forwards,
+        snippets: bundle.snippets,
+        known_hosts: bundle.known_hosts,
+        tombstones: bundle.tombstones,
+        workspace_presets: bundle.workspace_presets,
+        ai_providers: bundle.ai_providers,
+    })
 }
 
 #[tauri::command]
@@ -1928,6 +2206,15 @@ fn decode_backup_bundle(backup_json: &str, passphrase: Option<&str>) -> Result<B
 /// Import an already-decoded bundle: safety snapshot (Replace All), atomic
 /// import, then lock the vault if its metadata was replaced.
 fn apply_backup_bundle(state: &AppState, bundle: &BackupBundle, replace_all: bool) -> Result<ImportSummary, String> {
+    apply_backup_bundle_inner(state, bundle, replace_all, false)
+}
+
+fn apply_backup_bundle_inner(
+    state: &AppState,
+    bundle: &BackupBundle,
+    replace_all: bool,
+    credentials_are_local: bool,
+) -> Result<ImportSummary, String> {
     // Replace All wipes the current data, so persist a safety snapshot to disk
     // *before* touching anything. If it can't be written, refuse to import
     // rather than proceed without a way back.
@@ -1938,16 +2225,30 @@ fn apply_backup_bundle(state: &AppState, bundle: &BackupBundle, replace_all: boo
     };
 
     // Atomic: on error the database is rolled back to its pre-import state.
-    let mut summary = state
-        .db
-        .import_backup_bundle(bundle, replace_all)
-        .map_err(|e| format!("Import failed, no changes were made: {e}"))?;
+    let mut summary = if credentials_are_local {
+        state
+            .db
+            .import_backup_bundle_with_local_credentials(bundle, replace_all)
+    } else {
+        state.db.import_backup_bundle(bundle, replace_all)
+    }
+    .map_err(|e| format!("Import failed, no changes were made: {e}"))?;
     summary.safety_snapshot_path = safety_snapshot_path;
 
-    // If vault metadata was replaced, the in-memory key is now stale — lock the vault
-    // so the user must re-authenticate with the restored master password.
-    if summary.vault_meta_restored && replace_all {
-        state.vault.lock();
+    // If vault metadata was replaced/adopted, sync the in-memory vault mode and
+    // invalidate any stale key so the user re-authenticates with the restored
+    // master password (or stays unlocked in no-encryption mode).
+    if summary.vault_meta_restored {
+        let enabled = state.db.vault_encryption_enabled().map_err(|e| e.to_string())?;
+        if enabled {
+            state.vault.set_encryption_enabled(true);
+            if replace_all {
+                state.vault.lock();
+            }
+        } else {
+            state.vault.lock();
+            state.vault.set_encryption_enabled(false);
+        }
     }
 
     Ok(summary)
@@ -2158,8 +2459,9 @@ pub async fn sync_test_connection(
     })
 }
 
-/// Exports the local database as an encrypted E2EE envelope and POSTs it to the
-/// relay. Returns the new server-side revision number.
+/// Exports the local database as a plaintext snapshot encrypted with the sync
+/// passphrase only, then POSTs the ciphertext to the relay. Local vault mode and
+/// key are not carried in the payload and are never changed by sync.
 #[tauri::command]
 pub async fn sync_push(
     state: State<'_, AppState>,
@@ -2171,15 +2473,13 @@ pub async fn sync_push(
 ) -> Result<u64, String> {
     let password = sync_password.trim();
     if password.is_empty() {
-        return Err("Sync Passphrase is required. Termimus enforces zero-knowledge E2EE encryption before uploading to the relay.".to_string());
+        return Err("End-to-End Encryption Password is required to encrypt the snapshot before uploading to the relay.".to_string());
     }
 
-    // See sync_pull: never push a bundle encrypted under a vault key that
-    // differs from the server's, or other devices would merge it and lose
-    // working credentials.
-    guard_sync_push_vault(&state.db)?;
-
-    let encrypted_blob = backup_export(state, Some(password.to_string()))?;
+    let encrypted_blob = {
+        let snapshot = export_sync_snapshot(&state)?;
+        encrypt_sync_snapshot(&snapshot, password)?
+    };
 
     let base = server_url.trim_end_matches('/');
     let client = sync_http_client()?;
@@ -2254,102 +2554,205 @@ pub async fn sync_pull(
 
     let password = sync_password.trim();
     if password.is_empty() {
-        return Err("Sync Passphrase is required to decrypt the incoming sync bundle.".to_string());
+        return Err("End-to-End Encryption Password is required to decrypt the sync snapshot.".to_string());
     }
 
     let replace_all = replace_all.unwrap_or(false);
-    let bundle = decode_backup_bundle(&encrypted_blob, Some(password))?;
-
-    // A merge only makes sense between devices sharing one vault key. If the
-    // server's bundle was encrypted under a different vault (e.g. the master
-    // password was changed on another device, which re-salts and re-encrypts
-    // every credential), merging would overwrite working local credentials
-    // with ones this device can't decrypt. Refuse, and block pushes until the
-    // user resolves it, so this device can't push its stale vault either.
-    guard_sync_pull_vault(&state.db, &bundle, replace_all)?;
-
-    let summary = apply_backup_bundle(&state, &bundle, replace_all)?;
-    // Either the vaults match (merge) or we just adopted the server's vault
-    // (Replace All): this device is consistent with the server again.
-    state.db.set_sync_vault_mismatch(false).map_err(|e| e.to_string())?;
-    Ok(summary)
+    let payload = decode_sync_payload(&encrypted_blob, password)?;
+    match payload {
+        DecodedSyncPayload::Snapshot(snapshot) => import_sync_snapshot(&state, &snapshot, replace_all),
+        DecodedSyncPayload::LegacyBundle(bundle) => {
+            import_legacy_sync_bundle(&state, &bundle, replace_all)
+        }
+    }
 }
 
-/// Refuse a merge pull whose bundle was encrypted under a different vault
-/// key, and persist the mismatch so pushes are blocked too (see sync_pull).
-fn guard_sync_pull_vault(db: &Database, bundle: &BackupBundle, replace_all: bool) -> Result<(), String> {
-    // A bundle with no vault metadata and no credentials (pushed by a device
-    // that never set up its vault) carries nothing key-dependent: merge it.
-    let bundle_has_vault_data = bundle.vault_salt.is_some() || !bundle.credentials.is_empty();
-    if !replace_all
-        && bundle_has_vault_data
-        && db.vault_initialized().map_err(|e| e.to_string())?
-        && !db.bundle_vault_matches(bundle).map_err(|e| e.to_string())?
+/// The plaintext payload inside a sync envelope. New clients write a
+/// `SyncSnapshot`; legacy bundles (from older clients) are still readable when
+/// their credentials match this device's vault, without ever changing the
+/// local vault mode.
+enum DecodedSyncPayload {
+    Snapshot(SyncSnapshot),
+    LegacyBundle(BackupBundle),
+}
+
+/// Prefix returned when a fresh encrypted vault must be set up locally before
+/// synced credentials can be stored. The onboarding UI catches this to create
+/// the local vault with the user's chosen master password and retry.
+const LOCAL_VAULT_SETUP_REQUIRED: &str = "LOCAL_VAULT_SETUP_REQUIRED:";
+
+fn decrypt_envelope_plaintext(
+    encrypted_blob: &str,
+    passphrase: Option<&str>,
+    context: &str,
+) -> Result<Vec<u8>, String> {
+    let probe: serde_json::Value = serde_json::from_str(encrypted_blob)
+        .map_err(|e| format!("Invalid {context}: {e}"))?;
+    if !probe.get("encrypted").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return Err(format!("{context} is not an encrypted v2 envelope"));
+    }
+    let envelope: EncryptedBackupEnvelope = serde_json::from_value(probe)
+        .map_err(|e| format!("Invalid encrypted {context} format: {e}"))?;
+    if envelope.format_version != 2 {
+        return Err(format!(
+            "Unsupported encrypted {context} version: {}",
+            envelope.format_version
+        ));
+    }
+    let pw = passphrase.unwrap_or("").trim();
+    if pw.is_empty() {
+        return Err(format!(
+            "This {context} is encrypted. Please enter its passphrase to decrypt it."
+        ));
+    }
+    VaultManager::decrypt_with_passphrase(&envelope.ciphertext, pw, &envelope.salt, &envelope.nonce)
+        .map_err(|e| e.to_string())
+}
+
+/// Decrypt a sync blob with the end-to-end encryption password and identify whether it is a
+/// new plaintext `SyncSnapshot` or a legacy `BackupBundle`.
+fn decode_sync_payload(encrypted_blob: &str, passphrase: &str) -> Result<DecodedSyncPayload, String> {
+    let plaintext = decrypt_envelope_plaintext(encrypted_blob, Some(passphrase), "sync data")?;
+    let value: serde_json::Value = serde_json::from_slice(&plaintext)
+        .map_err(|e| format!("Decrypted sync data is malformed: {e}"))?;
+    if value.get("sync_format_version").is_some() {
+        let snapshot: SyncSnapshot = serde_json::from_value(value)
+            .map_err(|e| format!("Invalid sync snapshot: {e}"))?;
+        if snapshot.sync_format_version != SYNC_SNAPSHOT_FORMAT_VERSION {
+            return Err(format!(
+                "Unsupported sync snapshot version: {}",
+                snapshot.sync_format_version
+            ));
+        }
+        Ok(DecodedSyncPayload::Snapshot(snapshot))
+    } else {
+        let bundle: BackupBundle = serde_json::from_value(value)
+            .map_err(|e| format!("Invalid legacy sync bundle: {e}"))?;
+        Ok(DecodedSyncPayload::LegacyBundle(bundle))
+    }
+}
+
+/// Re-encode a plaintext sync snapshot for this device's local vault mode and
+/// import it. Never touches vault metadata or the vault encryption switch.
+fn import_sync_snapshot(
+    state: &AppState,
+    snapshot: &SyncSnapshot,
+    replace_all: bool,
+) -> Result<ImportSummary, String> {
+    let bundle = sync_snapshot_to_local_bundle(state, snapshot)?;
+    apply_backup_bundle_inner(state, &bundle, replace_all, true)
+}
+
+/// Convert plaintext snapshot credentials into locally encoded `Credential`
+/// rows (AES-GCM with the local vault key, or plaintext when vault encryption
+/// is off), then wrap them in an internal bundle with no vault metadata so the
+/// normal import path can merge all other tables.
+fn sync_snapshot_to_local_bundle(
+    state: &AppState,
+    snapshot: &SyncSnapshot,
+) -> Result<BackupBundle, String> {
+    let has_credentials = !snapshot.credentials.is_empty();
+    if has_credentials && state.vault.encryption_enabled() {
+        if !state.db.vault_initialized().map_err(|e| e.to_string())? {
+            return Err(format!(
+                "{LOCAL_VAULT_SETUP_REQUIRED} Set up this device's vault master password (or skip local vault encryption) before restoring synced credentials."
+            ));
+        }
+        if !state.vault.is_unlocked() {
+            return Err("Vault is locked. Unlock the vault to import synced credentials.".to_string());
+        }
+    }
+
+    let mut credentials = Vec::with_capacity(snapshot.credentials.len());
+    for cred in &snapshot.credentials {
+        let (ciphertext, nonce) = state.vault.encrypt(&cred.secret)?;
+        let (passphrase_ciphertext, passphrase_nonce) = match &cred.passphrase {
+            Some(passphrase) => {
+                let (ct, nonce) = state.vault.encrypt(passphrase)?;
+                (Some(ct), Some(nonce))
+            }
+            None => (None, None),
+        };
+        credentials.push(Credential {
+            id: cred.id.clone(),
+            kind: cred.kind.clone(),
+            ciphertext,
+            nonce,
+            passphrase_ciphertext,
+            passphrase_nonce,
+            name: cred.name.clone(),
+            key_type: cred.key_type.clone(),
+            public_key: cred.public_key.clone(),
+            fingerprint: cred.fingerprint.clone(),
+            username: cred.username.clone(),
+            created_at: cred.created_at.clone(),
+            updated_at: cred.updated_at.clone(),
+        });
+    }
+
+    Ok(BackupBundle {
+        format_version: 1,
+        app_version: snapshot.app_version.clone(),
+        exported_at: snapshot.exported_at.clone(),
+        vault_salt: None,
+        vault_verifier_ciphertext: None,
+        vault_verifier_nonce: None,
+        vault_encryption_enabled: None,
+        folders: snapshot.folders.clone(),
+        snippet_folders: snapshot.snippet_folders.clone(),
+        credentials,
+        hosts: snapshot.hosts.clone(),
+        port_forwards: snapshot.port_forwards.clone(),
+        snippets: snapshot.snippets.clone(),
+        known_hosts: snapshot.known_hosts.clone(),
+        tombstones: snapshot.tombstones.clone(),
+        workspace_presets: snapshot.workspace_presets.clone(),
+        ai_providers: snapshot.ai_providers.clone(),
+    })
+}
+
+/// Best-effort support for blobs pushed by an older client. They contain
+/// vault-bound credential ciphertext, so they can only be imported when they
+/// match this device's existing vault mode/key. Vault metadata is stripped so
+/// a sync pull can never switch the local vault mode.
+fn import_legacy_sync_bundle(
+    state: &AppState,
+    bundle: &BackupBundle,
+    replace_all: bool,
+) -> Result<ImportSummary, String> {
+    if !bundle.credentials.is_empty()
+        && !state
+            .db
+            .bundle_vault_matches(bundle)
+            .map_err(|e| e.to_string())?
     {
-        db.set_sync_vault_mismatch(true).map_err(|e| e.to_string())?;
-        return Err(format!("{SYNC_VAULT_MISMATCH_ERROR} {SYNC_VAULT_MISMATCH_HELP}"));
+        return Err("This sync data was uploaded by an older Termimus version using a different local vault key, so it cannot be decrypted on this device. Update and push from a device that can read it, then pull again.".to_string());
     }
-    Ok(())
-}
 
-/// Refuse to push while this device's vault is known to differ from the
-/// server's, so a stale vault can't overwrite the relay.
-fn guard_sync_push_vault(db: &Database) -> Result<(), String> {
-    if db.sync_vault_mismatch().map_err(|e| e.to_string())? {
-        return Err(format!("{SYNC_VAULT_MISMATCH_ERROR} {SYNC_VAULT_MISMATCH_HELP}"));
-    }
-    Ok(())
+    let mut local = bundle.clone();
+    local.vault_salt = None;
+    local.vault_verifier_ciphertext = None;
+    local.vault_verifier_nonce = None;
+    local.vault_encryption_enabled = None;
+    apply_backup_bundle_inner(state, &local, replace_all, true)
 }
-
-/// Prefix the frontend matches on to offer the "replace local data with the
-/// server copy" recovery action.
-const SYNC_VAULT_MISMATCH_ERROR: &str = "VAULT_MISMATCH:";
-const SYNC_VAULT_MISMATCH_HELP: &str = "The sync server's data is encrypted with a different vault key \
-(the master password was likely changed on another device). Sync is paused to protect your credentials. \
-Replace this device's data with the server copy and unlock with that vault's master password to resume.";
 
 // ── Sync secrets ────────────────────────────────────────────────────────────
-// The relay auth token and the E2EE sync passphrase live in the OS keyring,
-// never in webview localStorage (which is plaintext on disk).
-const KEYRING_SYNC_USER: &str = "sync-secrets";
+// Sync config (relay auth token + end-to-end encryption password) lives in a dedicated
+// sync-owned encrypted file, completely separate from the local vault key and
+// the OS keyring. Vault encryption changes never invalidate it, and a locked
+// vault never blocks loading it.
 
-#[derive(Debug, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SyncSecrets {
-    pub auth_token: String,
-    pub sync_password: String,
-}
-
-/// Store the sync secrets in the OS keyring. Empty secrets delete the entry.
+/// Store the sync config secrets. Empty secrets delete the entry.
 #[tauri::command]
 pub fn sync_secrets_save(auth_token: String, sync_password: String) -> Result<(), String> {
-    let entry = KeyringEntry::new(KEYRING_SERVICE, KEYRING_SYNC_USER)
-        .map_err(|e| format!("Keyring init failed: {e}"))?;
-    if auth_token.is_empty() && sync_password.is_empty() {
-        return match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(format!("Failed to clear sync secrets from OS keyring: {e}")),
-        };
-    }
-    let json = serde_json::to_string(&SyncSecrets { auth_token, sync_password })
-        .map_err(|e| e.to_string())?;
-    entry
-        .set_password(&json)
-        .map_err(|e| format!("Failed to save sync secrets to OS keyring: {e}"))
+    sync_secrets::save(&auth_token, &sync_password)
 }
 
-/// Load the sync secrets from the OS keyring (`None` if nothing is stored).
+/// Load the sync config secrets (`None` if nothing is stored).
 #[tauri::command]
 pub fn sync_secrets_load() -> Result<Option<SyncSecrets>, String> {
-    let entry = KeyringEntry::new(KEYRING_SERVICE, KEYRING_SYNC_USER)
-        .map_err(|e| format!("Keyring init failed: {e}"))?;
-    match entry.get_password() {
-        Ok(json) => serde_json::from_str(&json)
-            .map(Some)
-            .map_err(|_| "Sync secrets in OS keyring are corrupted".to_string()),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => Err(format!("Keyring read failed: {e}")),
-    }
+    sync_secrets::load()
 }
 
 /// Lists devices that have pushed revisions to the relay.
@@ -2867,12 +3270,6 @@ mod sync_vault_tests {
         key
     }
 
-    /// Same steps as the `vault_unlock` command: derive from the stored salt.
-    fn unlock(db: &Database, password: &str) -> [u8; 32] {
-        let salt = db.get_vault_meta("salt").unwrap().unwrap();
-        VaultManager::derive_key(password, &salt).unwrap()
-    }
-
     /// Same steps as `vault_change_password`: fresh salt, re-encrypt every
     /// credential with a bumped `updated_at`, commit atomically.
     fn change_password(db: &Database, old_key: &[u8; 32], new_password: &str) -> [u8; 32] {
@@ -2940,94 +3337,366 @@ mod sync_vault_tests {
         .unwrap();
     }
 
+    fn add_credential_secret(state: &AppState, id: &str, secret: &[u8]) {
+        let (ct, nonce) = state.vault.encrypt(secret).unwrap();
+        state
+            .db
+            .save_credential(&Credential {
+                id: id.into(),
+                kind: "password".into(),
+                ciphertext: ct,
+                nonce,
+                passphrase_ciphertext: None,
+                passphrase_nonce: None,
+                name: id.into(),
+                key_type: String::new(),
+                public_key: String::new(),
+                fingerprint: String::new(),
+                username: None,
+                created_at: "2026-01-01T00:00:00+00:00".into(),
+                updated_at: "2026-01-01T00:00:00+00:00".into(),
+            })
+            .unwrap();
+    }
+
     fn decrypts(db: &Database, key: &[u8; 32], id: &str) -> bool {
         let c = db.get_credential(id).unwrap().unwrap();
         VaultManager::decrypt_with_key(key, &c.ciphertext, &c.nonce).as_deref() == Ok(SECRET)
     }
 
-    /// Device A with a vault + one credential, and device B set up from A's
-    /// sync bundle (Replace All, as VaultModal does) — so both share a vault.
-    fn paired_devices() -> (Database, [u8; 32], Database) {
-        let a = Database::open_in_memory().unwrap();
-        let key_a = setup_vault(&a, "old-password");
-        add_credential(&a, &key_a, "cred-1");
+    fn sync_blob(state: &AppState, passphrase: &str) -> String {
+        let snapshot = export_sync_snapshot(state).unwrap();
+        encrypt_sync_snapshot(&snapshot, passphrase).unwrap()
+    }
 
-        let b = Database::open_in_memory().unwrap();
-        let bundle = a.export_backup_bundle("test").unwrap();
-        guard_sync_pull_vault(&b, &bundle, true).unwrap();
-        b.import_backup_bundle(&bundle, true).unwrap();
-        (a, key_a, b)
+    fn pull_sync_blob(
+        state: &AppState,
+        blob: &str,
+        passphrase: &str,
+        replace_all: bool,
+    ) -> Result<ImportSummary, String> {
+        match decode_sync_payload(blob, passphrase)? {
+            DecodedSyncPayload::Snapshot(snapshot) => {
+                import_sync_snapshot(state, &snapshot, replace_all)
+            }
+            DecodedSyncPayload::LegacyBundle(bundle) => {
+                import_legacy_sync_bundle(state, &bundle, replace_all)
+            }
+        }
     }
 
     #[test]
-    fn devices_sharing_a_vault_sync_normally() {
-        let (a, key_a, b) = paired_devices();
-        let key_b = unlock(&b, "old-password");
-        assert!(decrypts(&b, &key_b, "cred-1"));
+    fn encrypted_and_unencrypted_devices_sync_in_both_directions() {
+        // Device A: encrypted vault with cred-a.
+        let a = test_state(Database::open_in_memory().unwrap());
+        let key_a = setup_vault(&a.db, "a-password");
+        a.vault.set_key(key_a);
+        add_credential(&a.db, &key_a, "cred-a");
+        let salt_a = a.db.get_vault_meta("salt").unwrap();
 
-        add_credential(&b, &key_b, "cred-2");
-        let bundle_b = b.export_backup_bundle("test").unwrap();
-        guard_sync_pull_vault(&a, &bundle_b, false).unwrap();
-        let summary = a.import_backup_bundle(&bundle_b, false).unwrap();
+        // Device B: no-encryption mode with its own cred-b.
+        let b = test_state(Database::open_in_memory().unwrap());
+        b.db.set_vault_encryption_disabled(&[]).unwrap();
+        b.vault.set_encryption_enabled(false);
+        add_credential_secret(&b, "cred-b", b"b-secret");
 
+        // A -> B: sync payload is plaintext inside the sync-passphrase
+        // envelope, so B stores it according to its own (unencrypted) mode.
+        let blob_a = sync_blob(&a, "sync-passphrase");
+        assert!(!blob_a.contains("ssh-password-123"));
+        let DecodedSyncPayload::Snapshot(snapshot) = decode_sync_payload(&blob_a, "sync-passphrase").unwrap() else {
+            panic!("expected a new-format sync snapshot");
+        };
+        assert_eq!(snapshot.credentials[0].secret, SECRET);
+        let snapshot_json = serde_json::to_string(&snapshot).unwrap();
+        assert!(!snapshot_json.contains("vault_salt"));
+        assert!(!snapshot_json.contains("vault_encryption_enabled"));
+
+        let summary = pull_sync_blob(&b, &blob_a, "sync-passphrase", false).unwrap();
         assert_eq!(summary.credentials_skipped_incompatible, 0);
-        assert!(decrypts(&a, &key_a, "cred-2"));
-        guard_sync_push_vault(&a).unwrap();
+        assert!(!summary.vault_meta_restored);
+        let cred_a_on_b = b.db.get_credential("cred-a").unwrap().unwrap();
+        assert_eq!(cred_a_on_b.ciphertext, SECRET);
+        assert!(cred_a_on_b.nonce.is_empty());
+        assert_eq!(
+            b.db.get_credential("cred-b").unwrap().unwrap().ciphertext,
+            b"b-secret"
+        );
+        assert!(!b.db.vault_encryption_enabled().unwrap());
+        assert!(b.db.get_vault_meta("salt").unwrap().is_none());
+
+        // B -> A: plaintext snapshot credentials are re-encrypted with A's key.
+        let blob_b = sync_blob(&b, "sync-passphrase");
+        let summary = pull_sync_blob(&a, &blob_b, "sync-passphrase", false).unwrap();
+        assert_eq!(summary.credentials_skipped_incompatible, 0);
+        assert!(!summary.vault_meta_restored);
+        let cred_b_on_a = a.db.get_credential("cred-b").unwrap().unwrap();
+        assert!(!cred_b_on_a.nonce.is_empty());
+        assert_eq!(
+            a.vault
+                .decrypt(&cred_b_on_a.ciphertext, &cred_b_on_a.nonce)
+                .unwrap(),
+            b"b-secret"
+        );
+        assert!(a.db.vault_encryption_enabled().unwrap());
+        assert_eq!(a.db.get_vault_meta("salt").unwrap(), salt_a);
+        assert!(decrypts(&a.db, &key_a, "cred-a"));
     }
 
     #[test]
-    fn password_change_on_other_device_pauses_sync_without_corrupting_credentials() {
-        let (a, key_a, b) = paired_devices();
+    fn independent_vaults_and_password_changes_no_longer_pause_sync() {
+        // Issue #62: same master password, separately created vaults have
+        // different salts/keys. With the plaintext sync snapshot, credentials
+        // are re-encrypted for the receiving device instead of pausing sync.
+        let a = test_state(Database::open_in_memory().unwrap());
+        let key_a = setup_vault(&a.db, "same-password");
+        a.vault.set_key(key_a);
+        add_credential(&a.db, &key_a, "cred-a");
+        let salt_a = a.db.get_vault_meta("salt").unwrap();
 
-        // User changes the master password on device B, which then pushes.
-        let key_b_old = unlock(&b, "old-password");
-        change_password(&b, &key_b_old, "new-password");
-        let bundle_b = b.export_backup_bundle("test").unwrap();
-
-        // Device A's (auto) merge pull is refused and pushes are blocked.
-        let err = guard_sync_pull_vault(&a, &bundle_b, false).unwrap_err();
-        assert!(err.starts_with(SYNC_VAULT_MISMATCH_ERROR));
-        assert!(guard_sync_push_vault(&a).is_err());
-
-        // Even a direct merge (e.g. manual backup import) leaves A's working
-        // credential alone instead of letting B's newer copy win LWW.
-        let summary = a.import_backup_bundle(&bundle_b, false).unwrap();
-        assert_eq!(summary.credentials_skipped_incompatible, 1);
-        assert!(decrypts(&a, &key_a, "cred-1"));
-
-        // Recovery: Replace All from the server, then unlock with B's password.
-        guard_sync_pull_vault(&a, &bundle_b, true).unwrap();
-        a.import_backup_bundle(&bundle_b, true).unwrap();
-        a.set_sync_vault_mismatch(false).unwrap(); // as sync_pull does on success
-        let key_a_new = unlock(&a, "new-password");
-        assert!(decrypts(&a, &key_a_new, "cred-1"));
-        guard_sync_push_vault(&a).unwrap();
-    }
-
-    #[test]
-    fn same_password_but_independent_vaults_do_not_merge_credentials() {
-        // The exact scenario from issue #62: same master password, two
-        // separately created vaults (different salts → different keys).
-        let a = Database::open_in_memory().unwrap();
-        let key_a = setup_vault(&a, "same-password");
-        let b = Database::open_in_memory().unwrap();
-        let key_b = setup_vault(&b, "same-password");
+        let b = test_state(Database::open_in_memory().unwrap());
+        let key_b = setup_vault(&b.db, "same-password");
+        b.vault.set_key(key_b);
         assert_ne!(key_a, key_b);
-        add_credential(&b, &key_b, "cred-b");
+        add_credential(&b.db, &key_b, "cred-b");
 
-        let bundle_b = b.export_backup_bundle("test").unwrap();
-        assert!(guard_sync_pull_vault(&a, &bundle_b, false).is_err());
-        let summary = a.import_backup_bundle(&bundle_b, false).unwrap();
-        assert_eq!(summary.credentials_skipped_incompatible, 1);
-        assert!(a.get_credential("cred-b").unwrap().is_none());
+        // B changes its master password (fresh salt + re-encrypted cred-b),
+        // then pushes. A can still merge it with its own key.
+        let key_b_new = change_password(&b.db, &key_b, "new-password");
+        b.vault.set_key(key_b_new);
+        let blob_b = sync_blob(&b, "sync-passphrase");
+        let summary = pull_sync_blob(&a, &blob_b, "sync-passphrase", false).unwrap();
+        assert_eq!(summary.credentials_skipped_incompatible, 0);
+        let cred_b_on_a = a.db.get_credential("cred-b").unwrap().unwrap();
+        assert_eq!(
+            a.vault
+                .decrypt(&cred_b_on_a.ciphertext, &cred_b_on_a.nonce)
+                .unwrap(),
+            SECRET
+        );
+        // A's own vault mode/key and existing credential are untouched.
+        assert!(decrypts(&a.db, &key_a, "cred-a"));
+        assert_eq!(a.db.get_vault_meta("salt").unwrap(), salt_a);
     }
 
     #[test]
-    fn bundle_from_device_without_vault_does_not_pause_sync() {
-        let (a, _, _) = paired_devices();
-        let fresh = Database::open_in_memory().unwrap(); // never set up a vault
-        let bundle = fresh.export_backup_bundle("test").unwrap();
-        guard_sync_pull_vault(&a, &bundle, false).unwrap();
-        guard_sync_push_vault(&a).unwrap();
+    fn sync_export_requires_unlocked_vault_for_encrypted_credentials() {
+        let a = test_state(Database::open_in_memory().unwrap());
+        let key_a = setup_vault(&a.db, "a-password");
+        add_credential(&a.db, &key_a, "cred-a");
+        // Key was never loaded into the in-memory vault, so it is locked.
+        assert!(export_sync_snapshot(&a).is_err());
+    }
+
+    #[test]
+    fn regular_backups_never_include_plaintext_credentials() {
+        let a = test_state(Database::open_in_memory().unwrap());
+        let key_a = setup_vault(&a.db, "a-password");
+        a.vault.set_key(key_a);
+        add_credential(&a.db, &key_a, "cred-a");
+
+        let bundle = a.db.export_backup_bundle("test").unwrap();
+        let json = serde_json::to_string(&bundle).unwrap();
+        assert!(!json.contains("ssh-password-123"));
+        assert!(!json.contains("portable_credentials"));
+        assert!(!json.contains("sync_format_version"));
+    }
+
+    #[test]
+    fn sync_snapshot_round_trips_through_the_encrypted_envelope() {
+        let a = test_state(Database::open_in_memory().unwrap());
+        let key_a = setup_vault(&a.db, "a-password");
+        a.vault.set_key(key_a);
+        add_credential(&a.db, &key_a, "cred-a");
+
+        let snapshot = export_sync_snapshot(&a).unwrap();
+        let blob = encrypt_sync_snapshot(&snapshot, "sync-passphrase").unwrap();
+        assert!(!blob.contains("ssh-password-123"));
+        let DecodedSyncPayload::Snapshot(decoded) =
+            decode_sync_payload(&blob, "sync-passphrase").unwrap()
+        else {
+            panic!("expected a new-format sync snapshot");
+        };
+        assert_eq!(decoded.credentials[0].secret, SECRET);
+        // Wrong passphrase or missing passphrase cannot decrypt it.
+        assert!(decode_sync_payload(&blob, "wrong-passphrase").is_err());
+    }
+
+    #[test]
+    fn fresh_encrypted_vault_needs_local_setup_but_plain_mode_imports_directly() {
+        let src = test_state(Database::open_in_memory().unwrap());
+        let key_src = setup_vault(&src.db, "src-password");
+        src.vault.set_key(key_src);
+        add_credential(&src.db, &key_src, "cred-a");
+        let blob = sync_blob(&src, "sync-passphrase");
+
+        // Fresh encrypted vault: sync layer asks the UI to set up the local
+        // vault (or skip local encryption) instead of switching modes itself.
+        let fresh = test_state(Database::open_in_memory().unwrap());
+        let err = pull_sync_blob(&fresh, &blob, "sync-passphrase", false).unwrap_err();
+        assert!(err.starts_with(LOCAL_VAULT_SETUP_REQUIRED));
+        assert!(fresh.db.list_credentials().unwrap().is_empty());
+        assert!(fresh.db.vault_encryption_enabled().unwrap());
+        assert!(!fresh.db.vault_initialized().unwrap());
+
+        // No-encryption local vault can import the same snapshot immediately.
+        let plain = test_state(Database::open_in_memory().unwrap());
+        plain.db.set_vault_encryption_disabled(&[]).unwrap();
+        plain.vault.set_encryption_enabled(false);
+        let summary = pull_sync_blob(&plain, &blob, "sync-passphrase", false).unwrap();
+        assert_eq!(summary.credentials_skipped_incompatible, 0);
+        assert_eq!(
+            plain.db.get_credential("cred-a").unwrap().unwrap().ciphertext,
+            SECRET
+        );
+    }
+
+    #[test]
+    fn legacy_vault_bound_sync_bundle_only_imports_when_vault_matches() {
+        let a = test_state(Database::open_in_memory().unwrap());
+        let key_a = setup_vault(&a.db, "a-password");
+        a.vault.set_key(key_a);
+        add_credential(&a.db, &key_a, "cred-a");
+        let legacy_blob = encrypt_backup_bundle(&a.db.export_backup_bundle("test").unwrap(), "sync-passphrase").unwrap();
+
+        // Different vault key: refuse without switching modes or corrupting data.
+        let b = test_state(Database::open_in_memory().unwrap());
+        let key_b = setup_vault(&b.db, "b-password");
+        b.vault.set_key(key_b);
+        let err = pull_sync_blob(&b, &legacy_blob, "sync-passphrase", false).unwrap_err();
+        assert!(err.contains("older Termimus"));
+        assert!(b.db.list_credentials().unwrap().is_empty());
+        assert!(b.db.vault_encryption_enabled().unwrap());
+
+        // Same vault key: legacy credentials still merge, metadata untouched.
+        let summary = pull_sync_blob(&a, &legacy_blob, "sync-passphrase", false).unwrap();
+        assert_eq!(summary.credentials_skipped_incompatible, 0);
+        assert!(!summary.vault_meta_restored);
+        assert!(decrypts(&a.db, &key_a, "cred-a"));
+    }
+
+    #[test]
+    fn replace_all_sync_import_never_switches_the_local_vault_mode() {
+        let src = test_state(Database::open_in_memory().unwrap());
+        let key_src = setup_vault(&src.db, "src-password");
+        src.vault.set_key(key_src);
+        add_credential(&src.db, &key_src, "cred-a");
+        let blob = sync_blob(&src, "sync-passphrase");
+
+        // Encrypted destination with its own key keeps that key; the imported
+        // credential is re-encrypted under it instead of adopting the source.
+        let enc = test_state(Database::open_in_memory().unwrap());
+        let key_enc = setup_vault(&enc.db, "dest-password");
+        enc.vault.set_key(key_enc);
+        let salt_enc = enc.db.get_vault_meta("salt").unwrap();
+        add_credential(&enc.db, &key_enc, "old-cred");
+        pull_sync_blob(&enc, &blob, "sync-passphrase", true).unwrap();
+        assert!(enc.db.vault_encryption_enabled().unwrap());
+        assert_eq!(enc.db.get_vault_meta("salt").unwrap(), salt_enc);
+        assert!(enc.db.get_credential("old-cred").unwrap().is_none());
+        let imported = enc.db.get_credential("cred-a").unwrap().unwrap();
+        assert!(!imported.nonce.is_empty());
+        assert_eq!(
+            enc.vault.decrypt(&imported.ciphertext, &imported.nonce).unwrap(),
+            SECRET
+        );
+
+        // No-encryption destination stays unencrypted after Replace All.
+        let plain = test_state(Database::open_in_memory().unwrap());
+        plain.db.set_vault_encryption_disabled(&[]).unwrap();
+        plain.vault.set_encryption_enabled(false);
+        add_credential_secret(&plain, "old-cred", b"old-secret");
+        pull_sync_blob(&plain, &blob, "sync-passphrase", true).unwrap();
+        assert!(!plain.db.vault_encryption_enabled().unwrap());
+        assert!(plain.db.get_vault_meta("salt").unwrap().is_none());
+        assert!(plain.db.get_credential("old-cred").unwrap().is_none());
+        assert_eq!(
+            plain.db.get_credential("cred-a").unwrap().unwrap().ciphertext,
+            SECRET
+        );
+    }
+
+    fn test_state(db: Database) -> AppState {
+        AppState {
+            db: Arc::new(db),
+            vault: Arc::new(VaultManager::new()),
+            ssh: Arc::new(SessionManager::new()),
+            sftp: Arc::new(SftpManager::new()),
+            tunnel: Arc::new(TunnelManager::new()),
+            pty: Arc::new(PtyManager::new()),
+            serial: Arc::new(crate::serial::SerialManager::new()),
+            ai: Arc::new(crate::ai::AiClient::new()),
+        }
+    }
+
+    #[test]
+    fn disabling_encryption_before_setup_skips_vault_without_unlock() {
+        let state = test_state(Database::open_in_memory().unwrap());
+        assert!(state.vault.encryption_enabled());
+        assert!(!state.vault.is_unlocked());
+        assert!(!state.db.vault_initialized().unwrap());
+
+        vault_encryption_disable_impl(&state).unwrap();
+
+        assert!(!state.vault.encryption_enabled());
+        assert!(state.vault.is_unlocked());
+        assert!(!state.db.vault_encryption_enabled().unwrap());
+        assert!(!state.db.vault_initialized().unwrap());
+    }
+
+    #[test]
+    fn disabling_encryption_plaintexts_secrets_and_re_enabling_encrypts_them_again() {
+        let state = test_state(Database::open_in_memory().unwrap());
+        let key = setup_vault(&state.db, "old-password");
+        state.vault.set_key(key);
+        add_credential(&state.db, &key, "cred-1");
+
+        vault_encryption_disable_impl(&state).unwrap();
+        assert!(!state.vault.encryption_enabled());
+        assert!(state.vault.is_unlocked());
+        let cred = state.db.get_credential("cred-1").unwrap().unwrap();
+        assert_eq!(cred.ciphertext, SECRET);
+        assert!(cred.nonce.is_empty());
+        assert!(state.db.get_vault_meta("salt").unwrap().is_none());
+
+        // A credential saved while encryption is off is stored plaintext too.
+        let (ct, nonce) = state.vault.encrypt(b"added-later").unwrap();
+        state.db.save_credential(&Credential {
+            id: "cred-2".into(),
+            kind: "password".into(),
+            ciphertext: ct,
+            nonce,
+            passphrase_ciphertext: None,
+            passphrase_nonce: None,
+            name: "c2".into(),
+            key_type: String::new(),
+            public_key: String::new(),
+            fingerprint: String::new(),
+            username: None,
+            created_at: "2026-01-01T00:00:00+00:00".into(),
+            updated_at: "2026-01-01T00:00:00+00:00".into(),
+        }).unwrap();
+        let cred2 = state.db.get_credential("cred-2").unwrap().unwrap();
+        assert_eq!(cred2.ciphertext, b"added-later");
+        assert!(cred2.nonce.is_empty());
+
+        vault_encryption_enable_impl(&state, "new-password".to_string()).unwrap();
+        assert!(state.vault.encryption_enabled());
+        assert!(state.vault.is_unlocked());
+        let reopened = |id: &str| -> Vec<u8> {
+            let c = state.db.get_credential(id).unwrap().unwrap();
+            assert!(!c.nonce.is_empty(), "stored again as AES-GCM ciphertext");
+            state.vault.decrypt(&c.ciphertext, &c.nonce).unwrap()
+        };
+        assert_eq!(reopened("cred-1"), SECRET);
+        assert_eq!(reopened("cred-2"), b"added-later");
+
+        // The new master password is the one that unlocks the re-encrypted vault.
+        state.vault.lock();
+        assert!(!state.vault.is_unlocked());
+        let salt = state.db.get_vault_meta("salt").unwrap().unwrap();
+        state.vault.set_key(VaultManager::derive_key("new-password", &salt).unwrap());
+        assert!(state.vault.is_unlocked());
+        assert_eq!(reopened("cred-1"), SECRET);
     }
 }

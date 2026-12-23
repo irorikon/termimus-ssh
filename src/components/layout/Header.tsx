@@ -95,6 +95,7 @@ export function Header({
   const toggleRightPanel = useRightPanelStore((s) => s.toggle);
   const useOscTitleAsTabName = useSettingsStore((s) => s.useOscTitleAsTabName);
   const isVaultInitialized = useVaultStore((s) => s.isInitialized);
+  const isVaultEncryptionEnabled = useVaultStore((s) => s.isEncryptionEnabled);
   const lockApp = useVaultStore((s) => s.lockApp);
   const onGoHomeRef = useRef(onGoHome);
   onGoHomeRef.current = onGoHome;
@@ -584,7 +585,7 @@ export function Header({
             AppLockScreen until re-authentication. SSH sessions and terminal
             buffers keep running in the background while locked. Hidden until
             the vault is set up (no master password = no way back in). */}
-        {isVaultInitialized && (
+        {isVaultInitialized && isVaultEncryptionEnabled && (
           <button
             type="button"
             data-tauri-drag-region="false"

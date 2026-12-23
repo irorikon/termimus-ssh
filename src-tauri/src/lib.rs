@@ -8,6 +8,7 @@ pub mod serial;
 pub mod sftp;
 pub mod ssh;
 pub mod sshkey;
+pub mod sync_secrets;
 pub mod tunnel;
 pub mod vault;
 
@@ -26,6 +27,11 @@ use vault::VaultManager;
 pub fn run() {
     let db = Arc::new(Database::new().expect("Failed to initialize SQLite database"));
     let vault = Arc::new(VaultManager::new());
+    // Load the persisted encryption mode before any command runs. A database
+    // written in no-encryption mode must start with the vault already usable.
+    if let Ok(false) = db.vault_encryption_enabled() {
+        vault.set_encryption_enabled(false);
+    }
     let ssh = Arc::new(SessionManager::new());
     let sftp = Arc::new(SftpManager::new());
     let tunnel = Arc::new(TunnelManager::new());
@@ -53,6 +59,8 @@ pub fn run() {
             commands::vault_biometric_unlock,
             commands::vault_change_password,
             commands::vault_reset,
+            commands::vault_encryption_disable,
+            commands::vault_encryption_enable,
             commands::host_list,
             commands::host_save,
             commands::host_delete,

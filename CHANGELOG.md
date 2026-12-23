@@ -9,8 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Vault encryption switch** — Settings → Security & Vault now has a Vault Encryption toggle. When it is on, the vault works as before: master password, unlock/lock, auto-lock, OS keyring and biometrics. When it is off, Termimus needs no vault password and stores saved credentials unencrypted on this device; lock/unlock, auto-lock, keyring and biometrics are disabled, and exporting a backup requires a passphrase. Turning it off decrypts existing credentials after a confirmation warning; turning it back on asks for a new master password and re-encrypts everything. On first launch and after resetting the vault, a muted “Skip encryption” option below Create Vault lets you start without a master password. Sync encryption stays independent of this switch.
+
 ### Changed
 
+- **Sync snapshot format (update all devices)** — sync no longer depends on the local vault key: the snapshot is encrypted only with the End-to-End Encryption Password, and credentials are re-encoded for each device's own vault mode. Older clients cannot read a snapshot pushed by this version, so update every device that shares a relay before syncing; a new client can still read older snapshots when their vault matches.
 - **Version moved to Settings** — the app version is no longer shown in the sidebar footer; see it under Settings → General, where update checks also live.
 - **Compact snippet list** — the snippets panel now lists each snippet as a
   compact row (title plus a one-line command preview), with Run and Paste
@@ -32,7 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Fewer macOS Keychain prompts** — sync credentials are now read only when Live Sync is enabled or when you open Sync settings or run a sync action, instead of at every launch; Touch ID unlock reads the saved vault key once rather than twice.
+- **Sync independent of vault encryption** — sync encryption is now fully separate from the local vault switch. The snapshot is assembled as plaintext in memory, encrypted with the End-to-End Encryption Password alone (Argon2id + AES-256-GCM), and pulled credentials are re-encoded for this device's own vault mode without changing the vault switch or pausing on vault-key differences. Devices with vault encryption on or off, independent vaults, and changed master passwords can sync in both directions again.
+- **No more macOS Keychain prompts from sync** — the sync auth token and end-to-end encryption password now live in a sync-owned encrypted file under the app config directory, independent of both the vault key and the OS keyring. Vault re-keying, encryption on/off, and reset no longer touch sync credentials; saved sync credentials from the old Keychain entry are not migrated and need to be entered once after updating. Touch ID unlock also reads the saved vault key once instead of twice, and a normal unlock no longer rewrites the keyring entry.
 - **Clean snippet commands on save** — saving a snippet now removes leading
   whitespace (for example indentation picked up from a pasted block), and any
   trailing spaces or tabs are reduced to a single space.

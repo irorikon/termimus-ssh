@@ -23,6 +23,7 @@ import { useTunnelStore } from "../../stores/useTunnelStore";
 import { useKnownHostsStore } from "../../stores/useKnownHostsStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 import { useAiStore } from "../../stores/useAiStore";
+import { useVaultStore } from "../../stores/useVaultStore";
 
 // ─── helpers ───────────────────────────────────────────────────────────────
 
@@ -75,6 +76,7 @@ function PassphraseInput({
 
 export function BackupRestoreSection() {
   const { t } = useTranslation();
+  const isEncryptionEnabled = useVaultStore((s) => s.isEncryptionEnabled);
   // ── export state ──
   const [exporting, setExporting] = useState(false);
   const [exportPassphrase, setExportPassphrase] = useState("");
@@ -209,6 +211,13 @@ export function BackupRestoreSection() {
       useKnownHostsStore.getState().refresh();
       useWorkspaceStore.getState().refresh();
       void useAiStore.getState().loadProviders();
+      if (summary.vault_meta_restored) {
+        await useVaultStore.getState().refresh();
+        const vault = useVaultStore.getState();
+        if (vault.isEncryptionEnabled && !vault.isUnlocked) {
+          vault.openUnlockPrompt();
+        }
+      }
       setImportSummary(summary);
       setPendingImportJson(null);
       setImportPassphrase("");
@@ -315,8 +324,9 @@ export function BackupRestoreSection() {
             <div className="flex items-start gap-2 rounded-md border border-[var(--warning)]/30 bg-[var(--warning)]/10 px-2.5 py-2 text-[11px] text-[var(--warning)]">
               <Lock size={13} className="shrink-0 mt-0.5" />
               <span>
-                Vault master password was restored from the backup. You have been logged out —
-                please unlock the vault with the backup's master password.
+                {isEncryptionEnabled
+                  ? "Vault master password was restored from the backup. You have been logged out — please unlock the vault with the backup's master password."
+                  : t("settings.backup.vaultDisabledRestored")}
               </span>
             </div>
           )}
@@ -356,6 +366,13 @@ export function BackupRestoreSection() {
           <p className="text-[11px] text-[var(--text-muted)]">
             {t("settings.backup.exportCardDesc")}
           </p>
+
+          {!isEncryptionEnabled && (
+            <p className="text-[11px] text-[var(--warning)] flex items-start gap-1.5">
+              <AlertTriangle size={12} className="shrink-0 mt-0.5" />
+              {t("settings.backup.encryptionDisabledExportWarning")}
+            </p>
+          )}
 
           <PassphraseInput
             label={t("settings.backup.encryptEntireBackupLabel")}

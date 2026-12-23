@@ -36,7 +36,6 @@ import {
 } from "../../stores/useSettingsStore";
 import { CustomSelect } from "../ui/CustomSelect";
 import { api } from "../../lib/api";
-import { useSyncStore } from "../../stores/useSyncStore";
 
 type SettingsTab = "general" | "security" | "terminal" | "sync" | "ai" | "known_hosts" | "backup";
 
@@ -165,14 +164,56 @@ export function SettingsView() {
 
 function SecurityVaultTab() {
   const { t } = useTranslation();
-  const { isUnlocked, isInitialized, lock: lockVault, refresh: refreshVault, isBiometricSupported, openUnlockPrompt } = useVaultStore();
+  const {
+    isUnlocked,
+    isInitialized,
+    isEncryptionEnabled,
+    lock: lockVault,
+    refresh: refreshVault,
+    isBiometricSupported,
+    openUnlockPrompt,
+    disableEncryption,
+  } = useVaultStore();
   const { useOsKeyring, setUseOsKeyring, useBiometrics, setUseBiometrics, autoLockPolicy, setAutoLockPolicy } = useSettingsStore();
 
   const [keyringLoading, setKeyringLoading] = useState(false);
   const [keyringError, setKeyringError] = useState<string | null>(null);
   const [biometricLoading, setBiometricLoading] = useState(false);
   const [biometricError, setBiometricError] = useState<string | null>(null);
+  const [encryptionLoading, setEncryptionLoading] = useState(false);
+  const [encryptionError, setEncryptionError] = useState<string | null>(null);
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
+  const [isEnableEncryptionOpen, setIsEnableEncryptionOpen] = useState(false);
+
+  function handleToggleEncryption(enable: boolean) {
+    setEncryptionError(null);
+    if (enable) {
+      setIsEnableEncryptionOpen(true);
+      return;
+    }
+    if (!isUnlocked) {
+      setEncryptionError(t("settings.security.encryptionUnlockFirst"));
+      return;
+    }
+    useConfirmStore.getState().confirm({
+      title: t("settings.security.encryptionDisableConfirm.title"),
+      message: t("settings.security.encryptionDisableConfirm.message"),
+      confirmLabel: t("settings.security.encryptionDisableConfirm.confirmLabel"),
+      isDanger: true,
+      onConfirm: async () => {
+        setEncryptionLoading(true);
+        try {
+          await disableEncryption();
+          setUseOsKeyring(false);
+          setUseBiometrics(false);
+        } catch (e) {
+          setEncryptionError(String(e));
+        } finally {
+          setEncryptionLoading(false);
+        }
+      },
+    });
+  }
 
   async function handleToggleKeyring(enable: boolean) {
     setKeyringError(null);
@@ -244,7 +285,9 @@ function SecurityVaultTab() {
           <div className="flex items-start gap-3.5">
             <div
               className={`flex h-11 w-11 items-center justify-center rounded-xl shrink-0 ${
-                isUnlocked
+                !isEncryptionEnabled
+                  ? "bg-[var(--warning)]/15 text-[var(--warning)]"
+                  : isUnlocked
                   ? "bg-[var(--primary)]/15 text-[var(--primary)]"
                   : "bg-[var(--surface-container)] text-[var(--text-muted)]"
               }`}
@@ -254,48 +297,65 @@ function SecurityVaultTab() {
             <div>
               <div className="flex items-center gap-2">
                 <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                  {isUnlocked ? t("vault.unlocked") : t("vault.locked")}
+                  {!isEncryptionEnabled
+                    ? t("settings.security.encryptionDisabledStatus")
+                    : isUnlocked
+                    ? t("vault.unlocked")
+                    : t("vault.locked")}
                 </h3>
                 <span
                   className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-mono font-medium ${
-                    isUnlocked
+                    !isEncryptionEnabled
+                      ? "bg-[var(--warning)]/15 text-[var(--warning)] border border-[var(--warning)]/20"
+                      : isUnlocked
                       ? "bg-[var(--success)]/15 text-[var(--success)] border border-[var(--success)]/20"
                       : "bg-[var(--surface-high)] text-[var(--text-muted)] border border-[var(--border)]"
                   }`}
                 >
                   <span
                     className={`h-1.5 w-1.5 rounded-full ${
-                      isUnlocked ? "bg-[var(--success)] animate-pulse" : "bg-[var(--text-muted)]"
+                      !isEncryptionEnabled
+                        ? "bg-[var(--warning)]"
+                        : isUnlocked
+                        ? "bg-[var(--success)] animate-pulse"
+                        : "bg-[var(--text-muted)]"
                     }`}
                   />
-                  {isUnlocked ? t("vault.activeInMemory") : "LOCKED"}
+                  {!isEncryptionEnabled
+                    ? t("settings.security.encryptionOffBadge")
+                    : isUnlocked
+                    ? t("vault.activeInMemory")
+                    : "LOCKED"}
                 </span>
               </div>
               <p className="text-xs text-[var(--text-muted)] mt-1">
-                {isUnlocked
+                {!isEncryptionEnabled
+                  ? t("settings.security.encryptionDisabledStatusDesc")
+                  : isUnlocked
                   ? t("settings.security.activeInMemoryDesc")
                   : t("settings.security.lockedDesc")}
               </p>
             </div>
           </div>
 
-          {isUnlocked ? (
-            <button
-              onClick={lockVault}
-              className="flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-high)] px-3.5 py-2 text-xs font-semibold text-[var(--warning)] hover:bg-[var(--surface-highest)] transition-colors shrink-0 self-start sm:self-auto cursor-pointer"
-            >
-              <Lock size={13} />
-              {t("vault.lockVault")}
-            </button>
-          ) : (
-            <button
-              onClick={openUnlockPrompt}
-              className="flex items-center gap-1.5 rounded-lg border border-[var(--primary)]/30 bg-[var(--primary)]/10 px-3.5 py-2 text-xs font-semibold text-[var(--primary)] hover:bg-[var(--primary)]/20 transition-colors shrink-0 self-start sm:self-auto cursor-pointer"
-            >
-              <LockOpen size={13} />
-              {t("vault.unlockVault")}
-            </button>
-          )}
+          {isEncryptionEnabled &&
+            (isUnlocked ? (
+              <button
+                onClick={lockVault}
+                className="flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-high)] px-3.5 py-2 text-xs font-semibold text-[var(--warning)] hover:bg-[var(--surface-highest)] transition-colors shrink-0 self-start sm:self-auto cursor-pointer"
+              >
+                <Lock size={13} />
+                {t("vault.lockVault")}
+              </button>
+            ) : (
+              <button
+                onClick={openUnlockPrompt}
+                className="flex items-center gap-1.5 rounded-lg border border-[var(--primary)]/30 bg-[var(--primary)]/10 px-3.5 py-2 text-xs font-semibold text-[var(--primary)] hover:bg-[var(--primary)]/20 transition-colors shrink-0 self-start sm:self-auto cursor-pointer"
+              >
+                <LockOpen size={13} />
+                {t("vault.unlockVault")}
+              </button>
+            ))}
         </div>
       </div>
 
@@ -312,7 +372,41 @@ function SecurityVaultTab() {
         </div>
 
         <div className="divide-y divide-[var(--border)] text-xs">
-          {/* A. Biometric (Touch ID / Windows Hello) Authentication */}
+          {/* A. Vault Encryption On/Off */}
+          <div className="p-5 flex items-start justify-between gap-6">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 font-semibold text-[var(--text-primary)]">
+                <ShieldCheck size={16} className="text-[var(--primary)]" />
+                <span>{t("settings.security.encryptionTitle")}</span>
+              </div>
+              <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                {t("settings.security.encryptionDesc")}
+              </p>
+              {!isEncryptionEnabled && (
+                <p className="text-[11px] text-[var(--warning)] leading-relaxed">
+                  {t("settings.security.encryptionDisabledStatusDesc")}
+                </p>
+              )}
+              {encryptionError && (
+                <p className="text-[11px] text-[var(--danger)] flex items-center gap-1.5 pt-1.5 font-medium">
+                  <AlertTriangle size={13} /> {encryptionError}
+                </p>
+              )}
+            </div>
+
+            <label className="relative inline-flex items-center cursor-pointer shrink-0 mt-1">
+              <input
+                type="checkbox"
+                checked={isEncryptionEnabled}
+                disabled={encryptionLoading}
+                onChange={(e) => handleToggleEncryption(e.target.checked)}
+                className="sr-only peer"
+              />
+              <div className="w-10 h-5.5 bg-[var(--surface-container)] peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4.5 after:w-4.5 after:transition-all peer-checked:bg-[var(--primary)]"></div>
+            </label>
+          </div>
+
+          {/* B. Biometric (Touch ID / Windows Hello) Authentication */}
           <div className="p-5 flex items-start justify-between gap-6">
             <div className="space-y-1">
               <div className="flex items-center gap-2 font-semibold text-[var(--text-primary)]">
@@ -343,7 +437,7 @@ function SecurityVaultTab() {
               <input
                 type="checkbox"
                 checked={useBiometrics}
-                disabled={biometricLoading || !isInitialized || !isBiometricSupported}
+                disabled={biometricLoading || !isInitialized || !isBiometricSupported || !isEncryptionEnabled}
                 onChange={(e) => handleToggleBiometric(e.target.checked)}
                 className="sr-only peer"
               />
@@ -372,7 +466,7 @@ function SecurityVaultTab() {
               <input
                 type="checkbox"
                 checked={useOsKeyring}
-                disabled={keyringLoading || !isInitialized}
+                disabled={keyringLoading || !isInitialized || !isEncryptionEnabled}
                 onChange={(e) => handleToggleKeyring(e.target.checked)}
                 className="sr-only peer"
               />
@@ -396,6 +490,7 @@ function SecurityVaultTab() {
               <CustomSelect
                 value={autoLockPolicy}
                 onChange={(val) => setAutoLockPolicy(val as AutoLockPolicy)}
+                disabled={!isEncryptionEnabled}
                 options={[
                   { value: "never", label: t("settings.security.autoLockNever") },
                   { value: "on_close", label: t("settings.security.autoLockOnClose") },
@@ -419,7 +514,7 @@ function SecurityVaultTab() {
             <div className="flex items-center gap-2.5 shrink-0">
               <button
                 onClick={() => setIsChangePasswordOpen(true)}
-                disabled={!isUnlocked}
+                disabled={!isUnlocked || !isEncryptionEnabled}
                 className="rounded-lg border border-[var(--border)] bg-[var(--surface-high)] px-3.5 py-2 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--surface-highest)] transition-colors disabled:opacity-50 cursor-pointer"
               >
                 {t("settings.security.changePasswordBtn")}...
@@ -440,6 +535,130 @@ function SecurityVaultTab() {
       {isChangePasswordOpen && (
         <ChangePasswordModal onClose={() => setIsChangePasswordOpen(false)} />
       )}
+
+      {/* ── Enable Vault Encryption Modal Dialog ──────────────────────────── */}
+      {isEnableEncryptionOpen && (
+        <EnableEncryptionModal onClose={() => setIsEnableEncryptionOpen(false)} />
+      )}
+    </div>
+  );
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// MODAL: ENABLE VAULT ENCRYPTION (SET NEW MASTER PASSWORD)
+// ══════════════════════════════════════════════════════════════════════════════
+
+function EnableEncryptionModal({ onClose }: { onClose: () => void }) {
+  const { t } = useTranslation();
+  const enableEncryption = useVaultStore((s) => s.enableEncryption);
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    if (password.length < 6) {
+      setError(t("settings.security.enableEncryptionModal.errorMinLength"));
+      return;
+    }
+    if (password !== confirmPassword) {
+      setError(t("settings.security.enableEncryptionModal.errorMismatch"));
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await enableEncryption(password);
+      onClose();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+      <div className="w-full max-w-md rounded-2xl border border-[var(--border)] bg-[var(--surface-low)] p-6 shadow-2xl space-y-4 text-xs">
+        <div className="flex items-center justify-between border-b border-[var(--border)] pb-3">
+          <div className="flex items-center gap-2">
+            <ShieldCheck size={16} className="text-[var(--primary)]" />
+            <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+              {t("settings.security.enableEncryptionModal.title")}
+            </h3>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={submitting}
+            className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-high)] hover:text-white transition-colors cursor-pointer"
+          >
+            <X size={16} />
+          </button>
+        </div>
+
+        <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+          {t("settings.security.enableEncryptionModal.desc")}
+        </p>
+
+        {error && (
+          <div className="flex items-start gap-2 rounded-md border border-[var(--danger)]/30 bg-[var(--danger)]/10 px-3 py-2 text-[var(--danger)]">
+            <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        <form onSubmit={handleSubmit} className="space-y-3">
+          <div>
+            <label className="mb-1 block font-medium text-[var(--text-muted)]">
+              {t("settings.security.enableEncryptionModal.password")}
+            </label>
+            <input
+              type="password"
+              required
+              autoFocus
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder={t("settings.security.enableEncryptionModal.passwordPlaceholder")}
+              className="w-full rounded-md border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/50 focus:border-[var(--primary)] focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block font-medium text-[var(--text-muted)]">
+              {t("settings.security.enableEncryptionModal.confirmPassword")}
+            </label>
+            <input
+              type="password"
+              required
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              placeholder={t("settings.security.enableEncryptionModal.confirmPasswordPlaceholder")}
+              className="w-full rounded-md border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/50 focus:border-[var(--primary)] focus:outline-none"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border)]">
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={submitting}
+              className="rounded-md px-3 py-1.5 text-xs text-[var(--text-muted)] hover:bg-[var(--surface-container)] hover:text-white cursor-pointer"
+            >
+              {t("common.cancel")}
+            </button>
+            <button
+              type="submit"
+              disabled={submitting || !password}
+              className="flex items-center gap-1.5 rounded-md bg-[var(--primary)] px-4 py-1.5 text-xs font-semibold text-[var(--on-primary)] hover:bg-[var(--primary-hover)] transition-colors disabled:opacity-50 cursor-pointer"
+            >
+              {submitting && <Loader2 size={13} className="animate-spin" />}
+              {submitting
+                ? t("settings.security.enableEncryptionModal.submitting")
+                : t("settings.security.enableEncryptionModal.submit")}
+            </button>
+          </div>
+        </form>
+      </div>
     </div>
   );
 }
@@ -590,10 +809,12 @@ function ChangePasswordModal({ onClose }: { onClose: () => void }) {
     setSubmitting(true);
     try {
       await api.changeVaultPassword(oldPassword, newPassword);
-      // The vault was re-salted and every credential re-encrypted: push right
-      // away so other devices see the new vault (and pause instead of merging
-      // stale ciphertext) as soon as possible. No-op when auto-sync is off.
-      useSyncStore.getState().triggerAutoPush(0);
+      // The backend clears the OS keyring entry with the old key, so mirror
+      // that in the toggles and let the user re-enable it with the new key.
+      // Sync config and sync payload encryption are independent of the local
+      // vault key, so no sync push is required here.
+      useSettingsStore.getState().setUseOsKeyring(false);
+      useSettingsStore.getState().setUseBiometrics(false);
       setSuccess(true);
       setTimeout(() => {
         onClose();

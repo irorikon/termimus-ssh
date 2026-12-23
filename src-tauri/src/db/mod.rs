@@ -6,7 +6,7 @@ use std::fs;
 use std::path::PathBuf;
 use models::{Folder, Host, Credential, KeychainItem, PortForwardRule, Snippet, KnownHost, BackupBundle, ImportSummary, Tombstone, WorkspacePreset, PresetNode, AiProvider};
 
-const SYNC_VAULT_MISMATCH_KEY: &str = "sync_vault_mismatch";
+pub const VAULT_ENCRYPTION_ENABLED_KEY: &str = "encryption_enabled";
 
 pub struct Database {
     /// Reentrant so a multi-step operation (e.g. `import_backup_bundle`) can
@@ -417,32 +417,7 @@ impl Database {
         Ok(())
     }
 
-    /// Atomically commit a vault re-keying operation:
-    /// Updates salt, verifier_ciphertext, verifier_nonce, and all re-encrypted credentials
-    /// in a single SQLite transaction so the database is never left in a partial state.
-    pub fn rekey_vault(
-        &self,
-        new_salt: &[u8],
-        new_verifier_ct: &[u8],
-        new_verifier_nonce: &[u8],
-        updated_credentials: &[Credential],
-    ) -> Result<()> {
-        let conn = self.conn.lock();
-        let tx = conn.unchecked_transaction()?;
-
-        tx.execute(
-            "INSERT INTO vault_meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            params!["salt", new_salt],
-        )?;
-        tx.execute(
-            "INSERT INTO vault_meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            params!["verifier_ciphertext", new_verifier_ct],
-        )?;
-        tx.execute(
-            "INSERT INTO vault_meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            params!["verifier_nonce", new_verifier_nonce],
-        )?;
-
+    fn update_credentials_tx(tx: &rusqlite::Transaction<'_>, updated_credentials: &[Credential]) -> Result<()> {
         for cred in updated_credentials {
             tx.execute(
                 "UPDATE credentials SET ciphertext = ?1, nonce = ?2, passphrase_ciphertext = ?3, passphrase_nonce = ?4, updated_at = ?5 WHERE id = ?6",
@@ -456,6 +431,73 @@ impl Database {
                 ],
             )?;
         }
+        Ok(())
+    }
+
+    fn set_meta_tx(tx: &rusqlite::Transaction<'_>, key: &str, value: &[u8]) -> Result<()> {
+        tx.execute(
+            "INSERT INTO vault_meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    /// Atomically commit a vault re-keying operation:
+    /// Updates salt, verifier_ciphertext, verifier_nonce, and all re-encrypted credentials
+    /// in a single SQLite transaction so the database is never left in a partial state.
+    pub fn rekey_vault(
+        &self,
+        new_salt: &[u8],
+        new_verifier_ct: &[u8],
+        new_verifier_nonce: &[u8],
+        updated_credentials: &[Credential],
+    ) -> Result<()> {
+        let conn = self.conn.lock();
+        let tx = conn.unchecked_transaction()?;
+
+        Self::set_meta_tx(&tx, "salt", new_salt)?;
+        Self::set_meta_tx(&tx, "verifier_ciphertext", new_verifier_ct)?;
+        Self::set_meta_tx(&tx, "verifier_nonce", new_verifier_nonce)?;
+        Self::update_credentials_tx(&tx, updated_credentials)?;
+
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Atomically turn off vault encryption: store the plaintext credentials,
+    /// drop the salt/verifier, and mark the vault as unencrypted.
+    pub fn set_vault_encryption_disabled(&self, updated_credentials: &[Credential]) -> Result<()> {
+        let conn = self.conn.lock();
+        let tx = conn.unchecked_transaction()?;
+
+        Self::update_credentials_tx(&tx, updated_credentials)?;
+        tx.execute(
+            "DELETE FROM vault_meta WHERE key IN ('salt', 'verifier_ciphertext', 'verifier_nonce')",
+            [],
+        )?;
+        Self::set_meta_tx(&tx, VAULT_ENCRYPTION_ENABLED_KEY, b"0")?;
+
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Atomically turn vault encryption back on: store the encrypted
+    /// credentials plus a fresh salt/verifier, and mark the vault encrypted.
+    pub fn set_vault_encryption_enabled(
+        &self,
+        salt: &[u8],
+        verifier_ct: &[u8],
+        verifier_nonce: &[u8],
+        updated_credentials: &[Credential],
+    ) -> Result<()> {
+        let conn = self.conn.lock();
+        let tx = conn.unchecked_transaction()?;
+
+        Self::update_credentials_tx(&tx, updated_credentials)?;
+        Self::set_meta_tx(&tx, "salt", salt)?;
+        Self::set_meta_tx(&tx, "verifier_ciphertext", verifier_ct)?;
+        Self::set_meta_tx(&tx, "verifier_nonce", verifier_nonce)?;
+        Self::set_meta_tx(&tx, VAULT_ENCRYPTION_ENABLED_KEY, b"1")?;
 
         tx.commit()?;
         Ok(())
@@ -1303,38 +1345,46 @@ impl Database {
         Ok(())
     }
 
-    /// True when `bundle` carries vault metadata identical to this database's,
-    /// i.e. its credential ciphertext was produced with the same vault key.
+    pub fn delete_vault_meta(&self, key: &str) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute("DELETE FROM vault_meta WHERE key = ?1", params![key])?;
+        Ok(())
+    }
+
+    /// Whether secrets are encrypted with a vault master key. Missing metadata
+    /// means true (the historical default); "0" is the explicit opt-out mode.
+    pub fn vault_encryption_enabled(&self) -> Result<bool> {
+        Ok(self
+            .get_vault_meta(VAULT_ENCRYPTION_ENABLED_KEY)?
+            .as_deref()
+            != Some(&b"0"[..]))
+    }
+
+    /// True when `bundle` carries credential data compatible with this
+    /// database's vault mode/key: both encrypted under the same salt/verifier,
+    /// or both running without vault encryption.
     /// A bundle without vault metadata can't be verified and never matches.
     pub fn bundle_vault_matches(&self, bundle: &BackupBundle) -> Result<bool> {
-        let (Some(salt), Some(ct)) = (&bundle.vault_salt, &bundle.vault_verifier_ciphertext) else {
-            return Ok(false);
-        };
-        Ok(self.get_vault_meta("salt")?.as_ref() == Some(salt)
-            && self.get_vault_meta("verifier_ciphertext")?.as_ref() == Some(ct))
+        let local_enabled = self.vault_encryption_enabled()?;
+        match bundle.encryption_enabled() {
+            Some(true) => {
+                if !local_enabled {
+                    return Ok(false);
+                }
+                let (Some(salt), Some(ct)) = (&bundle.vault_salt, &bundle.vault_verifier_ciphertext) else {
+                    return Ok(false);
+                };
+                Ok(self.get_vault_meta("salt")?.as_ref() == Some(salt)
+                    && self.get_vault_meta("verifier_ciphertext")?.as_ref() == Some(ct))
+            }
+            Some(false) => Ok(!local_enabled),
+            None => Ok(false),
+        }
     }
 
     /// Whether the local vault has been set up (has a salt).
     pub fn vault_initialized(&self) -> Result<bool> {
         Ok(self.get_vault_meta("salt")?.is_some())
-    }
-
-    /// Persisted "the sync server's vault differs from ours" flag. While set,
-    /// sync pushes are refused so this device can't overwrite the server with
-    /// a bundle encrypted under a stale vault key. Stored in `vault_meta` so it
-    /// survives restarts and is cleared by "Reset Vault".
-    pub fn sync_vault_mismatch(&self) -> Result<bool> {
-        Ok(self.get_vault_meta(SYNC_VAULT_MISMATCH_KEY)?.is_some())
-    }
-
-    pub fn set_sync_vault_mismatch(&self, mismatch: bool) -> Result<()> {
-        if mismatch {
-            self.set_vault_meta(SYNC_VAULT_MISMATCH_KEY, b"1")
-        } else {
-            let conn = self.conn.lock();
-            conn.execute("DELETE FROM vault_meta WHERE key = ?1", params![SYNC_VAULT_MISMATCH_KEY])?;
-            Ok(())
-        }
     }
 
     /// Hard-wipe all credentials and vault metadata (used for "Reset Vault").
@@ -1362,6 +1412,7 @@ impl Database {
             vault_salt,
             vault_verifier_ciphertext,
             vault_verifier_nonce,
+            vault_encryption_enabled: Some(self.vault_encryption_enabled()?),
             folders: self.list_folders()?,
             snippet_folders: self.list_snippet_folders()?,
             credentials: self.list_credentials()?,
@@ -1385,18 +1436,45 @@ impl Database {
     /// safety snapshot for a successful-but-unwanted Replace All must write it
     /// *before* calling this (see `commands::backup_import`).
     pub fn import_backup_bundle(&self, bundle: &BackupBundle, replace_all: bool) -> Result<ImportSummary> {
+        self.import_backup_bundle_with_options(bundle, replace_all, false)
+    }
+
+    /// Import a bundle whose credential bytes have already been encoded for
+    /// this database's own vault mode (the sync layer decrypts the remote
+    /// snapshot and re-encodes credentials before calling this). Does not
+    /// require the bundle's vault metadata to match the local vault.
+    pub fn import_backup_bundle_with_local_credentials(
+        &self,
+        bundle: &BackupBundle,
+        replace_all: bool,
+    ) -> Result<ImportSummary> {
+        self.import_backup_bundle_with_options(bundle, replace_all, true)
+    }
+
+    fn import_backup_bundle_with_options(
+        &self,
+        bundle: &BackupBundle,
+        replace_all: bool,
+        credentials_are_local: bool,
+    ) -> Result<ImportSummary> {
         // Hold the (reentrant) lock for the whole import so no other thread's
         // writes interleave with the transaction; the helpers called below
         // re-lock on this same thread and share the same connection.
         let conn = self.conn.lock();
         let tx = conn.unchecked_transaction()?;
         // Any `?` error drops `tx`, which rolls everything back.
-        let summary = self.import_backup_bundle_inner(bundle, replace_all)?;
+        let summary =
+            self.import_backup_bundle_inner(bundle, replace_all, credentials_are_local)?;
         tx.commit()?;
         Ok(summary)
     }
 
-    fn import_backup_bundle_inner(&self, bundle: &BackupBundle, replace_all: bool) -> Result<ImportSummary> {
+    fn import_backup_bundle_inner(
+        &self,
+        bundle: &BackupBundle,
+        replace_all: bool,
+        credentials_are_local: bool,
+    ) -> Result<ImportSummary> {
         {
             let conn = self.conn.lock();
             if replace_all {
@@ -1415,28 +1493,47 @@ impl Database {
             }
         }
 
+        let old_salt = self.get_vault_meta("salt")?;
+        let local_initialized = old_salt.is_some();
+        let local_was_enabled = self.vault_encryption_enabled()?;
+        // A genuinely fresh vault (not set up yet, still in default encrypted
+        // mode) may adopt the bundle's vault. A no-encryption vault corresponds
+        // to an existing explicit mode and must not silently flip on merge.
+        let local_can_adopt = !local_initialized && local_was_enabled;
+        let bundle_mode = bundle.encryption_enabled();
         let mut vault_meta_restored = false;
-        if let (Some(salt), Some(ct), Some(nonce)) = (
-            &bundle.vault_salt,
-            &bundle.vault_verifier_ciphertext,
-            &bundle.vault_verifier_nonce,
-        ) {
-            if replace_all {
-                // replace_all: always restore vault metadata so credentials encrypted
-                // with the backup's master password are actually usable after import.
-                self.set_vault_meta("salt", salt)?;
-                self.set_vault_meta("verifier_ciphertext", ct)?;
-                self.set_vault_meta("verifier_nonce", nonce)?;
-                vault_meta_restored = true;
-            } else if self.get_vault_meta("salt")?.is_none() {
-                // Merge into an uninitialized vault: safe to adopt the backup's meta.
-                self.set_vault_meta("salt", salt)?;
-                self.set_vault_meta("verifier_ciphertext", ct)?;
-                self.set_vault_meta("verifier_nonce", nonce)?;
-                vault_meta_restored = true;
+
+        match bundle_mode {
+            Some(true) => {
+                if let (Some(salt), Some(ct), Some(nonce)) = (
+                    &bundle.vault_salt,
+                    &bundle.vault_verifier_ciphertext,
+                    &bundle.vault_verifier_nonce,
+                ) {
+                    if replace_all || local_can_adopt {
+                        // Replace All restores the bundle's vault; a merge into an
+                        // uninitialized encrypted vault adopts it too. Merging into
+                        // an already initialized vault keeps local vault_meta so
+                        // existing credentials remain readable.
+                        self.set_vault_meta("salt", salt)?;
+                        self.set_vault_meta("verifier_ciphertext", ct)?;
+                        self.set_vault_meta("verifier_nonce", nonce)?;
+                        self.set_vault_meta(VAULT_ENCRYPTION_ENABLED_KEY, b"1")?;
+                        vault_meta_restored = true;
+                    }
+                }
             }
-            // Merge into an already-initialized vault: keep existing vault_meta so
-            // credentials already in the vault remain readable.
+            Some(false) => {
+                // Bundle written by a device with vault encryption disabled.
+                if replace_all || local_can_adopt {
+                    self.delete_vault_meta("salt")?;
+                    self.delete_vault_meta("verifier_ciphertext")?;
+                    self.delete_vault_meta("verifier_nonce")?;
+                    self.set_vault_meta(VAULT_ENCRYPTION_ENABLED_KEY, b"0")?;
+                    vault_meta_restored = true;
+                }
+            }
+            None => {}
         }
 
         // Credential ciphertext is only usable if it was encrypted under the
@@ -1446,7 +1543,7 @@ impl Database {
         // key even when the master password is the same. Importing such
         // ciphertext would yield credentials that can never be decrypted and,
         // during a merge, could overwrite working local copies via LWW.
-        let credentials_compatible = self.bundle_vault_matches(bundle)?;
+        let credentials_compatible = credentials_are_local || self.bundle_vault_matches(bundle)?;
 
         // Process incoming tombstones during merge or replace
         for ts in &bundle.tombstones {
@@ -2051,6 +2148,7 @@ mod tests {
             vault_salt: None,
             vault_verifier_ciphertext: None,
             vault_verifier_nonce: None,
+            vault_encryption_enabled: None,
             folders: vec![],
             snippet_folders: vec![],
             credentials: vec![],
@@ -2234,18 +2332,6 @@ mod tests {
 
         assert!(summary.vault_meta_restored);
         assert_eq!(summary.credentials, 1);
-    }
-
-    #[test]
-    fn sync_vault_mismatch_flag_round_trips() {
-        let db = seeded_db();
-        assert!(!db.sync_vault_mismatch().unwrap());
-        db.set_sync_vault_mismatch(true).unwrap();
-        assert!(db.sync_vault_mismatch().unwrap());
-        db.set_sync_vault_mismatch(false).unwrap();
-        assert!(!db.sync_vault_mismatch().unwrap());
-        // Clearing an unset flag is a no-op, not an error.
-        db.set_sync_vault_mismatch(false).unwrap();
     }
 
     fn child(id: &str, parent: &str) -> Folder {
@@ -2487,5 +2573,55 @@ mod tests {
         assert!(db.get_snippet_folder("g").unwrap().is_none(), "the delete stands");
         assert_eq!(db.get_snippet_folder("c").unwrap().unwrap().parent_id.as_deref(), Some("p"));
         assert_eq!(db.get_snippet("s1").unwrap().unwrap().folder_id.as_deref(), Some("p"));
+    }
+
+    fn plaintext_credential(id: &str) -> Credential {
+        let mut c = credential(id);
+        c.ciphertext = b"plain-secret".to_vec();
+        c.nonce = Vec::new();
+        c
+    }
+
+    #[test]
+    fn plaintext_bundle_round_trips_between_no_encryption_vaults() {
+        let a = test_db();
+        a.set_vault_meta(VAULT_ENCRYPTION_ENABLED_KEY, b"0").unwrap();
+        a.save_credential(&plaintext_credential("p1")).unwrap();
+
+        let bundle = a.export_backup_bundle("test").unwrap();
+        assert_eq!(bundle.vault_encryption_enabled, Some(false));
+        assert!(bundle.vault_salt.is_none());
+
+        let dest = test_db();
+        let summary = dest.import_backup_bundle(&bundle, false).unwrap();
+        assert!(summary.vault_meta_restored);
+        assert_eq!(summary.credentials, 1);
+        assert_eq!(summary.credentials_skipped_incompatible, 0);
+        assert!(!dest.vault_encryption_enabled().unwrap());
+        let cred = dest.get_credential("p1").unwrap().unwrap();
+        assert_eq!(cred.ciphertext, b"plain-secret");
+        assert!(cred.nonce.is_empty());
+    }
+
+    #[test]
+    fn encrypted_and_plaintext_vaults_do_not_import_each_others_credentials() {
+        let encrypted = seeded_db();
+        let mut plain_bundle = bundle();
+        plain_bundle.vault_encryption_enabled = Some(false);
+        plain_bundle.credentials = vec![plaintext_credential("p-new")];
+        let summary = encrypted.import_backup_bundle(&plain_bundle, false).unwrap();
+        assert_eq!(summary.credentials_skipped_incompatible, 1);
+        assert!(encrypted.get_credential("p-new").unwrap().is_none());
+        assert!(encrypted.vault_encryption_enabled().unwrap());
+
+        let plain_db = test_db();
+        plain_db.set_vault_meta(VAULT_ENCRYPTION_ENABLED_KEY, b"0").unwrap();
+        let mut encrypted_bundle = with_vault(bundle(), b"s", b"v");
+        encrypted_bundle.vault_encryption_enabled = Some(true);
+        encrypted_bundle.credentials = vec![credential("e-new")];
+        let summary = plain_db.import_backup_bundle(&encrypted_bundle, false).unwrap();
+        assert_eq!(summary.credentials_skipped_incompatible, 1);
+        assert!(plain_db.get_credential("e-new").unwrap().is_none());
+        assert!(!plain_db.vault_encryption_enabled().unwrap());
     }
 }

@@ -306,6 +306,64 @@ pub struct Tombstone {
     pub deleted_at: String,
 }
 
+/// One credential in a sync snapshot: its metadata plus the plaintext secret.
+///
+/// This struct only exists in memory and inside the sync-passphrase-encrypted
+/// envelope. It is never written to the local database or a backup file; the
+/// receiving device re-encodes `secret` for its own local vault mode.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncCredential {
+    pub id: String,
+    /// "private_key" or "password".
+    pub kind: String,
+    /// Plaintext password / private key bytes.
+    pub secret: Vec<u8>,
+    /// Plaintext private-key passphrase, if the source credential has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passphrase: Option<Vec<u8>>,
+    pub name: String,
+    #[serde(default)]
+    pub key_type: String,
+    #[serde(default)]
+    pub public_key: String,
+    #[serde(default)]
+    pub fingerprint: String,
+    #[serde(default)]
+    pub username: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Format version of the plaintext payload inside the sync envelope.
+pub const SYNC_SNAPSHOT_FORMAT_VERSION: u32 = 1;
+
+/// A complete sync snapshot in plaintext form. `sync_push` serializes this and
+/// encrypts the whole thing with the end-to-end encryption password; `sync_pull` decrypts it
+/// and re-encodes credentials for this device's local vault mode.
+///
+/// It deliberately has no vault salt/verifier/encryption-mode fields: the sync
+/// layer is independent of local vault encryption and never changes it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncSnapshot {
+    pub sync_format_version: u32,
+    pub app_version: String,
+    pub exported_at: String,
+    pub folders: Vec<Folder>,
+    #[serde(default)]
+    pub snippet_folders: Vec<Folder>,
+    pub credentials: Vec<SyncCredential>,
+    pub hosts: Vec<Host>,
+    pub port_forwards: Vec<PortForwardRule>,
+    pub snippets: Vec<Snippet>,
+    pub known_hosts: Vec<KnownHost>,
+    #[serde(default)]
+    pub tombstones: Vec<Tombstone>,
+    #[serde(default)]
+    pub workspace_presets: Vec<WorkspacePreset>,
+    #[serde(default)]
+    pub ai_providers: Vec<AiProvider>,
+}
+
 /// A full-fidelity snapshot of the encrypted database, used for backup/restore.
 /// Credentials remain as their AES-256-GCM ciphertext/nonce — the file carries
 /// no plaintext secrets by itself; the receiving vault still needs the same
@@ -318,6 +376,11 @@ pub struct BackupBundle {
     pub vault_salt: Option<Vec<u8>>,
     pub vault_verifier_ciphertext: Option<Vec<u8>>,
     pub vault_verifier_nonce: Option<Vec<u8>>,
+    /// Whether the device that wrote this bundle encrypts credentials with a
+    /// vault key. `None` in bundles from older versions: infer from the vault
+    /// metadata when possible (encrypted bundles always carry a salt).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_encryption_enabled: Option<bool>,
     pub folders: Vec<Folder>,
     /// Folder/package grouping for snippets. Defaults to empty so bundles and
     /// sync snapshots from older versions (which have no snippet folders) load.
@@ -334,6 +397,28 @@ pub struct BackupBundle {
     pub workspace_presets: Vec<WorkspacePreset>,
     #[serde(default)]
     pub ai_providers: Vec<AiProvider>,
+}
+
+impl BackupBundle {
+    /// Vault-encryption mode carried by this bundle.
+    ///
+    /// New bundles always set `vault_encryption_enabled`. Older bundles lack
+    /// the field: an encrypted vault always carries `vault_salt`, while a
+    /// bundle with neither salt nor credentials carries no key-dependent data
+    /// at all (returns `None` so an import leaves the local vault mode alone).
+    pub fn encryption_enabled(&self) -> Option<bool> {
+        if let Some(enabled) = self.vault_encryption_enabled {
+            return Some(enabled);
+        }
+        if self.vault_salt.is_some() {
+            Some(true)
+        } else {
+            // Legacy bundles without a salt carry no usable vault metadata
+            // (an uninitialized device has no credentials); leave the local
+            // vault mode alone and treat their credentials as incompatible.
+            None
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

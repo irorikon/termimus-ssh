@@ -38,9 +38,8 @@ interface SyncState {
 
   testConnection: () => Promise<{ ok: boolean; version?: string; revision?: number; error?: string }>;
   push: () => Promise<number>;
-  /** Pull from the relay. `replaceAll` overwrites all local data (and adopts
-   *  the server's vault) instead of merging — the recovery path for a
-   *  vault-key mismatch. */
+  /** Pull from the relay. `replaceAll` overwrites all local data (the local
+   *  vault mode/key is never changed by sync) instead of merging. */
   pull: (replaceAll?: boolean) => Promise<ImportSummary>;
   getDevices: () => Promise<ConnectedDevice[]>;
   triggerAutoPush: (delayMs?: number) => void;
@@ -49,15 +48,17 @@ interface SyncState {
 let autoPushTimer: ReturnType<typeof setTimeout> | null = null;
 let saveSecretsTimer: ReturnType<typeof setTimeout> | null = null;
 
-// Secrets found in a pre-v1 localStorage entry, moved to the OS keyring on startup
+// Secrets found in a pre-v1 localStorage entry, moved to the sync-owned local
+// store on startup
 let legacySecrets: { authToken: string; syncPassword: string } | null = null;
 
-// The sync secrets live in the OS keyring, which prompts for access on macOS.
-// Read them lazily (opening Sync settings, or before a sync action) instead of
-// unconditionally at app boot, so users who never configured sync — or who only
-// sync on demand — don't get a keychain prompt just for launching the app.
+// The sync secrets live in a sync-owned local encrypted store, completely
+// independent of the local vault key and the OS keyring. They still load
+// lazily — opening Sync settings, before a sync action, or at boot when Live
+// Sync is configured — instead of unconditionally at app startup.
 let secretsLoaded = false;
 let secretsLoadPromise: Promise<void> | null = null;
+let secretsDirty = false;
 
 function getDefaultDeviceName() {
   const platform = navigator.userAgent.includes("Linux")
@@ -108,7 +109,7 @@ export const useSyncStore = create<SyncState>()(
       },
       setAutoSync: (autoSync) => {
         if (autoSync && !get().syncPassword.trim()) {
-          set({ lastError: "Please set a Sync Passphrase before enabling Live Sync to ensure end-to-end encryption." });
+          set({ lastError: "Please set an End-to-End Encryption Password before enabling Live Sync." });
           return;
         }
         set({ autoSync });
@@ -118,14 +119,9 @@ export const useSyncStore = create<SyncState>()(
         if (legacySecrets) {
           const legacy = legacySecrets;
           legacySecrets = null;
-          secretsLoaded = true;
+          secretsDirty = true;
           set(legacy);
-          if (!get().serverUrl.trim()) return;
-          try {
-            await api.syncSecretsSave(legacy.authToken, legacy.syncPassword);
-          } catch (e) {
-            set({ lastError: `${String(e)}. Sync secrets are kept in memory only and must be re-entered after restart.` });
-          }
+          await persistSecretsNow();
           return;
         }
         // Nothing to restore until a sync relay is configured.
@@ -135,11 +131,14 @@ export const useSyncStore = create<SyncState>()(
             try {
               const secrets = await api.syncSecretsLoad();
               if (secrets) set({ authToken: secrets.authToken, syncPassword: secrets.syncPassword });
-            } catch (e) {
-              console.warn("[Sync] Could not load secrets from OS keyring:", e);
-              if (get().serverUrl) set({ lastError: String(e) });
-            } finally {
               secretsLoaded = true;
+              if (secretsDirty) await persistSecretsNow();
+            } catch (e) {
+              const msg = String(e);
+              console.warn("[Sync] Could not load saved sync secrets:", e);
+              if (get().serverUrl) set({ lastError: msg });
+              secretsLoaded = true;
+            } finally {
               secretsLoadPromise = null;
             }
           })();
@@ -187,7 +186,7 @@ export const useSyncStore = create<SyncState>()(
 
         const cleanPassword = syncPassword.trim();
         if (!cleanPassword) {
-          throw new Error("Sync Passphrase is required. Termimus enforces zero-knowledge E2EE encryption before uploading to the relay.");
+          throw new Error("End-to-End Encryption Password is required to encrypt the snapshot before uploading.");
         }
 
         const deviceId = getDeviceId();
@@ -291,8 +290,9 @@ export const useSyncStore = create<SyncState>()(
     {
       name: "termimus_sync_config",
       version: 1,
-      // Secrets go to the OS keyring (see loadSecrets/scheduleSaveSecrets), and
-      // transient status must not survive a restart, so only persist config.
+      // Secrets live in the sync-owned local store (see loadSecrets /
+      // scheduleSaveSecrets), and transient status must not survive a restart,
+      // so only persist config.
       partialize: (state) => ({
         serverUrl: state.serverUrl,
         deviceName: state.deviceName,
@@ -315,7 +315,7 @@ export const useSyncStore = create<SyncState>()(
         return old as unknown as SyncState;
       },
       onRehydrateStorage: () => (state) => {
-        // Only hit the OS keyring at boot when Live Sync needs the secrets
+        // Only load stored sync secrets at boot when Live Sync needs them
         // immediately. Everything else defers to the first sync action or the
         // Sync settings page (see loadSecrets).
         if (
@@ -329,25 +329,26 @@ export const useSyncStore = create<SyncState>()(
   )
 );
 
+async function persistSecretsNow(): Promise<boolean> {
+  const { authToken, syncPassword } = useSyncStore.getState();
+  try {
+    await api.syncSecretsSave(authToken, syncPassword);
+    secretsDirty = false;
+    return true;
+  } catch (e) {
+    const msg = String(e);
+    useSyncStore.setState({
+      lastError: `${msg}. Sync secrets are kept in memory only and must be re-entered after restart.`,
+    });
+    return false;
+  }
+}
+
 function scheduleSaveSecrets() {
+  secretsDirty = true;
   if (saveSecretsTimer) clearTimeout(saveSecretsTimer);
   saveSecretsTimer = setTimeout(async () => {
     saveSecretsTimer = null;
-    const { authToken, syncPassword } = useSyncStore.getState();
-    try {
-      await api.syncSecretsSave(authToken, syncPassword);
-    } catch (e) {
-      useSyncStore.setState({
-        lastError: `${String(e)}. Sync secrets are kept in memory only and must be re-entered after restart.`,
-      });
-    }
+    if (secretsDirty) await persistSecretsNow();
   }, 500);
-}
-
-/** Prefix the backend puts on errors raised when the relay's bundle is
- *  encrypted under a different vault key (see `sync_pull` / `sync_push`). */
-const VAULT_MISMATCH_PREFIX = "VAULT_MISMATCH:";
-
-export function isVaultMismatchError(error: string | null | undefined): boolean {
-  return !!error && error.includes(VAULT_MISMATCH_PREFIX);
 }
