@@ -9,10 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- **macOS app signature** — the macOS build is now properly signed with a local ad-hoc signature, so macOS no longer reports the app as damaged after downloading. The first launch may still ask you to confirm the developer: right-click → Open, or allow it from System Settings → Privacy & Security → Open Anyway.
-
 ## [0.10.3] - 2026-12-24
 
 ### Changed
@@ -33,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Local terminal typing and closing** — typing in the local terminal is no longer held up when a program running there stops reading its input, and closing a local terminal tab finishes right away instead of waiting for that program, so other tabs keep responding.
 - **SSH terminal freezing while input is backed up** — if the remote program stops reading its input (a paused pager, a very large paste), the terminal now keeps displaying output as it arrives and delivers the queued input as soon as the program reads again, instead of going silent until then.
 - **Closing an SSH tab on a dead connection** — closing a tab whose connection has gone quiet (a sleeping laptop, a dropped VPN) no longer stalls typing and resizing in your other SSH tabs, and the tab closes promptly instead of waiting on the network.
+- **macOS app signature** — the macOS build is now properly signed with a local ad-hoc signature, so macOS no longer reports the app as damaged after downloading. The first launch may still ask you to confirm the developer: right-click → Open, or allow it from System Settings → Privacy & Security → Open Anyway.
 
 ## [0.10.2] - 2026-12-24
 
