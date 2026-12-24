@@ -43,13 +43,13 @@ Prebuilt installers for every release are published automatically to the **[GitH
 | 🍎 macOS | `.dmg` | Universal binary — runs natively on both Intel and Apple Silicon |
 | 🪟 Windows | `.msi` / `.exe` | MSI installer or NSIS setup executable |
 
-> **macOS note:** release builds are not yet Developer ID signed or notarized. If macOS says “Termimus is damaged and can’t be opened” after downloading, copy it into Applications and clear the quarantine flag once:
+> **macOS note:** macOS builds are signed with a local ad-hoc signature, not a Developer ID, and are not notarized, so macOS cannot verify the developer. On first launch, copy the app into Applications and either right-click → **Open**, or allow it from System Settings → Privacy & Security → Open Anyway, or clear the quarantine flag once:
 >
 > ```bash
 > xattr -dr com.apple.quarantine /Applications/Termimus.app
 > ```
 >
-> (Or allow it from System Settings → Privacy & Security → Open Anyway.) Always run the app from Applications rather than the mounted `.dmg`, otherwise macOS asks for Keychain access on every launch.
+> Always run the app from Applications rather than the mounted `.dmg`, otherwise macOS asks for Keychain access on every launch.
 >
 > Sync auth tokens and end-to-end encryption passwords are stored in a sync-owned encrypted file under the app config directory, not the Keychain and not under the vault key. The Keychain is only accessed if you enable **Store master key in OS Keyring** or biometric unlock in Settings → Security & Vault.
 

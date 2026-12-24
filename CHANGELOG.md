@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **macOS app signature** — the macOS build is now properly signed with a local ad-hoc signature, so macOS no longer reports the app as damaged after downloading. The first launch may still ask you to confirm the developer: right-click → Open, or allow it from System Settings → Privacy & Security → Open Anyway.
+
 ## [0.10.3] - 2026-12-24
 
 ### Changed
