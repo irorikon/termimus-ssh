@@ -123,7 +123,7 @@ Three virtual machines run simultaneously using `tauri-apps/tauri-action@v1` (No
 
 > **macOS builds:** both `.dmg` files are ad-hoc signed (`bundle.macOS.signingIdentity: "-"` in `src-tauri/tauri.conf.json`), so macOS does not report the app as damaged, but they are not signed with a Developer ID and not notarized — the first launch needs right-click → Open (see the macOS note in `README.md`).
 
-> **Updater artifacts:** every row passes `--config src-tauri/tauri.release.conf.json` (`bundle.createUpdaterArtifacts: true`) and the workflow passes the secrets `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, so Tauri also builds the files the in-app updater downloads, each with a `.sig`: `Termimus_X.Y.Z_amd64.AppImage.tar.gz` / `Termimus_X.Y.Z_aarch64.AppImage.tar.gz` on Linux, the NSIS setup executable on Windows, and `Termimus_X.Y.Z_aarch64.app.tar.gz` / `Termimus_X.Y.Z_universal.app.tar.gz` from the local macOS build. `tauri-action` writes `latest.json` into the draft release and merges the platforms of every row.
+> **Updater artifacts:** every row passes `--config src-tauri/tauri.release.conf.json` (`bundle.createUpdaterArtifacts: true`) and the workflow passes the secrets `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, so every installer gets a `.sig` next to it — the `.AppImage` (Linux) and the NSIS `.exe` (Windows) are the files the in-app updater downloads — and the local macOS build adds `Termimus_X.Y.Z_aarch64.app.tar.gz` / `Termimus_X.Y.Z_universal.app.tar.gz` with their `.sig`. `tauri-action` writes `latest.json` into the draft release and merges the platforms of every row.
 
 > ⏳ Estimated build time: **12–20 minutes** (native Rust compilation on each platform).
 
@@ -153,7 +153,7 @@ npx tauri build --target universal-apple-darwin --bundles app,dmg \
 
 `--config src-tauri/tauri.release.conf.json` turns on the updater artifacts; the two exported variables sign them. If `bun` is not installed, add `--config '{"build":{"beforeBuildCommand":"npm run build"}}'` (the default command is `bun run build`).
 
-Results under `src-tauri/target/<target>/release/bundle/` (each build overwrites `macos/`, so upload each target before building the next):
+Results land in `src-tauri/target/<target>/release/bundle/` — the two builds use their own `aarch64-apple-darwin` and `universal-apple-darwin` folders, so both can stay on disk:
 
 | Local file | Upload as | Notes |
 |---|---|---|
