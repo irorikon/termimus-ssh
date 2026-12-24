@@ -62,7 +62,33 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: 'Termimus ${{ github.ref_name }}'
-          releaseBody: 'See the CHANGELOG or commit history for details on this release. Installers for Linux (.deb, .AppImage), macOS (.dmg, universal binary), and Windows (.msi, .exe) are attached below.'
+          releaseBody: |
+            ## What's New in ${{ github.ref_name }}
+
+            > **Draft:** replace this starter text with the real release notes before publishing — see the template in [RELEASE.md](https://github.com/irorikon/termimus-ssh/blob/main/RELEASE.md#6-release-notes-template) and the entries in [CHANGELOG.md](https://github.com/irorikon/termimus-ssh/blob/main/CHANGELOG.md).
+
+            ### ✨ Highlights
+
+            - **Short name** — what changed for the user, in 1–3 sentences.
+
+            ### 📥 Download Installers
+
+            | Platform | File | Notes |
+            |---|---|---|
+            | Linux | `.deb` / `.AppImage` | Attached below |
+            | macOS | `.dmg` | Universal binary (Intel + Apple Silicon), ad-hoc signed — right-click → Open on first launch |
+            | Windows | `.msi` / `.exe` | Attached below |
+
+            ### 🐳 Self-Hosted Sync Server (Docker)
+
+            ```bash
+            docker run -d \
+              --name termimus-sync \
+              -p 8080:8080 \
+              -v termimus_data:/data \
+              -e TERMIMUS_AUTH_TOKEN="your-secure-token" \
+              ghcr.io/termimus/termimus-sync:latest
+            ```
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
