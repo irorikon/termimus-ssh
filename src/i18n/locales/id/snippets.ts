@@ -62,7 +62,6 @@ export const snippetsId: typeof snippetsEn = {
     createTooltip: "Buat cuplikan baru",
     collapseTooltip: "Tutup bilah cuplikan (Alt+S)",
     noActiveSession: "Tidak Ada Sesi Aktif",
-    noActiveSessionDesc: "Hubungkan ke server untuk menjalankan cuplikan langsung di shell.",
     syncActive: "Sinkronisasi Multi-Terminal Aktif",
     singleMode: "Mode Terminal Tunggal",
     syncOn: "SYNC ON",

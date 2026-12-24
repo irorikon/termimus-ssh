@@ -280,14 +280,9 @@ export function SnippetSidebar() {
       {/* ── Multi-Terminal Sync Adaptation Status Banner ──────────────────── */}
       <div className="border-b border-[var(--border)] p-2.5 bg-[var(--surface-low)]">
         {!hasConnectedTerminal ? (
-          <div className="flex items-start gap-2 rounded-lg border border-[var(--warning)]/30 bg-[var(--warning)]/10 p-2 text-xs text-[var(--warning)]">
-            <AlertCircle size={14} className="shrink-0 mt-0.5" />
-            <div className="min-w-0">
-              <p className="font-semibold text-[11px]">{t("snippets.sidebar.noActiveSession")}</p>
-              <p className="text-[10px] text-[var(--warning)]/80 mt-0.5 leading-tight">
-                {t("snippets.sidebar.noActiveSessionDesc")}
-              </p>
-            </div>
+          <div className="flex items-center gap-2 rounded-lg border border-[var(--warning)]/30 bg-[var(--warning)]/10 p-2 text-[11px] font-semibold text-[var(--warning)]">
+            <AlertCircle size={14} className="shrink-0" />
+            <p>{t("snippets.sidebar.noActiveSession")}</p>
           </div>
         ) : isMultiTerminal ? (
           /* Multi-Terminal: Sync vs Non-Sync Adaptation */

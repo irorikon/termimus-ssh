@@ -60,7 +60,6 @@ export const snippetsEn = {
     createTooltip: "Create new snippet",
     collapseTooltip: "Collapse snippets sidebar (Alt+S)",
     noActiveSession: "No Active Session",
-    noActiveSessionDesc: "Connect a server to run snippets directly into the shell.",
     syncActive: "Multi-Terminal Sync Active",
     singleMode: "Single Terminal Mode",
     syncOn: "SYNC ON",

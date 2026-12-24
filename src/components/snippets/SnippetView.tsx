@@ -22,7 +22,6 @@ import {
 } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { useSnippetStore } from "../../stores/useSnippetStore";
-import { useSessionStore } from "../../stores/useSessionStore";
 import { useConfirmStore } from "../../stores/useConfirmStore";
 import { Host, Snippet } from "../../lib/api";
 import { copyText } from "../../lib/clipboard";
@@ -70,12 +69,6 @@ export function SnippetView() {
       openCreateModal: s.openCreateModal,
       openEditModal: s.openEditModal,
       openCreateFolderModal: s.openCreateFolderModal,
-    }))
-  );
-  const { tabs, activeTabId } = useSessionStore(
-    useShallow((s) => ({
-      tabs: s.tabs,
-      activeTabId: s.activeTabId,
     }))
   );
   const { runInSession, runOnHost } = useSnippetRunner();
@@ -142,9 +135,6 @@ export function SnippetView() {
       refresh();
     }
   }, [snippets.length, refresh]);
-
-  const activeTab = tabs.find((tab) => tab.id === activeTabId);
-  const hasActiveTerminal = Boolean(activeTab?.connected);
 
   // Folder scope: browsing a folder lists its direct snippets (like the host
   // list); while searching, its whole subtree is included so matches in
@@ -392,14 +382,7 @@ export function SnippetView() {
           </div>
         )}
 
-        {!hasActiveTerminal && snippets.length > 0 && (
-          <div className="mb-4 flex items-center gap-2.5 rounded-xl border border-[var(--warning)]/30 bg-[var(--warning)]/10 px-3.5 py-2.5 text-xs text-[var(--warning)]">
-            <AlertTriangle size={14} className="shrink-0" />
-            <span>{t("snippets.sidebar.noActiveSessionDesc")}</span>
-          </div>
-        )}
-
-        {/* Package navigation sits below the connection hint. */}
+        {/* Package navigation sits above the snippet list. */}
         <SnippetFolderBrowser />
 
         {isLoading && snippets.length === 0 ? (

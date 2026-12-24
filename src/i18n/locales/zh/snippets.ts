@@ -62,7 +62,6 @@ export const snippetsZh: typeof snippetsEn = {
     createTooltip: "创建新代码片段",
     collapseTooltip: "折叠代码片段侧边栏 (Alt+S)",
     noActiveSession: "无活跃会话",
-    noActiveSessionDesc: "连接服务器即可直接向 Shell 发送并执行代码片段。",
     syncActive: "多终端同步已激活",
     singleMode: "单终端模式",
     syncOn: "同步开启",

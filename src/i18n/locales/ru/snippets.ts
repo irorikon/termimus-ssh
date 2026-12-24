@@ -66,7 +66,6 @@ export const snippetsRu = {
     createTooltip: "Создать сниппет",
     collapseTooltip: "Свернуть панель сниппетов (Alt+S)",
     noActiveSession: "Нет активного сеанса",
-    noActiveSessionDesc: "Подключитесь к серверу, чтобы выполнять сниппеты в оболочке.",
     syncActive: "Ввод синхронизируется между терминалами",
     singleMode: "Режим одного терминала",
     syncOn: "СИНХРОНИЗАЦИЯ ВКЛЮЧЕНА",
