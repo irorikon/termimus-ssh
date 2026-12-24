@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Theme colors on the shell prompt** — the `user@host` prompt in a live terminal now takes the theme color for commands, so it looks the same as in the Settings preview. Previously the preview colored the prompt but the terminal left it in the default text color.
 - **Theme changes reach remounted terminals** — a terminal that was rebuilt while it sat in the background (for example after moving its tab to another pane while you were in Settings) now picks up the current theme, font and highlight colors when it comes back instead of showing the old ones.
+- **Local terminal starts a login shell** — the local terminal now launches your shell the way the system terminal does, so its startup files (`~/.zprofile`, `~/.profile`, …) are loaded. Commands installed outside the default system paths, such as Homebrew's `brew`, now work in the local terminal with Termimus opened from the Dock or Finder instead of reporting "command not found".
 
 ## [0.10.2] - 2026-12-24
 

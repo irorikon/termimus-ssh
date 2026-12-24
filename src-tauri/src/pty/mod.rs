@@ -97,20 +97,7 @@ impl PtyManager {
             })
             .map_err(|e| format!("Failed to open PTY: {e}"))?;
 
-        let mut cmd = CommandBuilder::new(&shell);
-
-        // Spawn shell in user's home directory if available
-        if let Some(home) = dirs::home_dir() {
-            cmd.cwd(home);
-        }
-
-        // Standard terminal environment variables
-        cmd.env("TERM", "xterm-256color");
-        cmd.env("COLORTERM", "truecolor");
-        cmd.env("TERM_PROGRAM", "Termimus");
-        if std::env::var_os("LANG").is_none() {
-            cmd.env("LANG", "en_US.UTF-8");
-        }
+        let cmd = build_shell_command(&shell);
 
         let child = pair
             .slave
@@ -299,6 +286,57 @@ impl Drop for LocalPtySession {
     }
 }
 
+/// Build the command line used to launch a local shell.
+///
+/// On POSIX systems the shell is started as a login shell (`-l`) so it reads
+/// the same startup files as a native terminal (`/etc/zprofile`, `~/.zprofile`
+/// — where Homebrew's `brew shellenv` usually lives — `/etc/profile`,
+/// `~/.profile`, …). An app launched from the Dock/Finder only inherits a bare
+/// `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, so without this, tools installed by
+/// package managers (e.g. `brew`) are "command not found" compared to a
+/// native terminal.
+fn build_shell_command(shell: &str) -> CommandBuilder {
+    let mut cmd = CommandBuilder::new(shell);
+
+    #[cfg(not(target_os = "windows"))]
+    for arg in login_shell_args(shell) {
+        cmd.arg(arg);
+    }
+
+    // Spawn shell in user's home directory if available
+    if let Some(home) = dirs::home_dir() {
+        cmd.cwd(home);
+    }
+
+    // Standard terminal environment variables
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
+    cmd.env("TERM_PROGRAM", "Termimus");
+    #[cfg(not(target_os = "windows"))]
+    if std::env::var_os("SHELL").is_none() {
+        cmd.env("SHELL", shell);
+    }
+    if std::env::var_os("LANG").is_none() {
+        cmd.env("LANG", "en_US.UTF-8");
+    }
+    cmd
+}
+
+/// Arguments that make a POSIX shell start as a login shell, or none for shells
+/// whose `-l` flag means something else (we then keep the plain invocation).
+#[cfg(not(target_os = "windows"))]
+fn login_shell_args(shell: &str) -> &'static [&'static str] {
+    let name = std::path::Path::new(shell)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(shell);
+    match name {
+        "sh" | "bash" | "zsh" | "fish" | "dash" | "ash" | "ksh" | "mksh" | "pdksh" | "csh"
+        | "tcsh" | "yash" => &["-l"],
+        _ => &[],
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn which_executable(name: &str) -> bool {
     if let Some(paths) = std::env::var_os("PATH") {
@@ -352,6 +390,84 @@ mod tests {
     fn test_detect_default_shell() {
         let shell = PtyManager::detect_default_shell();
         assert!(!shell.trim().is_empty(), "Default shell must not be empty");
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn test_login_shell_args_for_posix_shells() {
+        assert_eq!(login_shell_args("/bin/zsh"), &["-l"]);
+        assert_eq!(login_shell_args("/bin/bash"), &["-l"]);
+        assert_eq!(login_shell_args("/usr/local/bin/fish"), &["-l"]);
+        assert_eq!(login_shell_args("/bin/sh"), &["-l"]);
+        // Shells whose `-l` means something else keep the plain invocation.
+        assert!(login_shell_args("/opt/homebrew/bin/nu").is_empty());
+    }
+
+    #[test]
+    fn test_build_shell_command_env() {
+        let cmd = build_shell_command("/bin/zsh");
+        assert_eq!(cmd.get_argv()[0], std::ffi::OsString::from("/bin/zsh"));
+        assert_eq!(
+            cmd.get_env("TERM"),
+            Some(std::ffi::OsStr::new("xterm-256color"))
+        );
+        assert_eq!(
+            cmd.get_env("TERM_PROGRAM"),
+            Some(std::ffi::OsStr::new("Termimus"))
+        );
+        assert_eq!(
+            cmd.get_env("COLORTERM"),
+            Some(std::ffi::OsStr::new("truecolor"))
+        );
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn test_build_shell_command_starts_login_shell() {
+        let cmd = build_shell_command("/bin/zsh");
+        assert_eq!(
+            cmd.get_argv(),
+            &vec![
+                std::ffi::OsString::from("/bin/zsh"),
+                std::ffi::OsString::from("-l"),
+            ]
+        );
+        if let Some(home) = dirs::home_dir() {
+            assert_eq!(cmd.get_cwd(), Some(&home.into_os_string()));
+        }
+    }
+
+    /// Regression test for "brew: command not found" in the local terminal: a
+    /// login shell must read `~/.profile` / `~/.zprofile`, where Homebrew's
+    /// `brew shellenv` adds `/opt/homebrew/bin` to `PATH`, even when the app
+    /// was started from Finder with a bare `PATH`.
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn test_login_shell_reads_profile_path() {
+        if !std::path::Path::new("/bin/sh").exists() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("termimus-pty-test-{}", std::process::id()));
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(dir.join(".profile"), "export PATH=\"$HOME/bin:$PATH\"\n").unwrap();
+
+        let output = std::process::Command::new("/bin/sh")
+            .args(login_shell_args("/bin/sh"))
+            .arg("-c")
+            .arg("printf '%s' \"$PATH\"")
+            .env_clear()
+            .env("HOME", &dir)
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .output()
+            .unwrap();
+        let path = String::from_utf8_lossy(&output.stdout).into_owned();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(
+            path.contains(&bin.to_string_lossy().to_string()),
+            "login shell did not load ~/.profile PATH: {path}"
+        );
     }
 
     #[tokio::test]
