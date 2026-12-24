@@ -4,18 +4,56 @@
 //! and bridges I/O to Tauri IPC events with near-zero latency, adaptive chunk coalescing,
 //! and automatic child process reaping.
 
-use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize, Child};
+use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::RwLock;
 
 pub struct LocalPtySession {
     pub id: String,
     master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
-    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    /// Queue to the session's writer thread, which is the only owner of the PTY
+    /// master writer. See [`spawn_writer_thread`] for why writes are offloaded.
+    writer_tx: Sender<Vec<u8>>,
     child: Arc<Mutex<Box<dyn Child + Send + Sync>>>,
+}
+
+/// Hands the PTY master writer to a dedicated OS thread and feeds it from `rx`.
+///
+/// Writing to a PTY master is a blocking syscall: the kernel buffers only about
+/// a kilobyte of input, so once a foreground program stops reading its stdin
+/// (a `sleep`, a paused app, Ctrl+S flow control) `write_all` blocks until it
+/// reads again. Doing that inside `write` blocked an async worker and, because
+/// it held the session map lock, also `kill` — the tab could not be closed. A
+/// thread of its own absorbs the stall; `write` only pushes onto the queue.
+fn spawn_writer_thread(mut writer: Box<dyn Write + Send>, rx: Receiver<Vec<u8>>) -> JoinHandle<()> {
+    std::thread::spawn(move || {
+        while let Ok(mut buf) = rx.recv() {
+            // Coalesce anything already queued (a paste, fast typing) into one
+            // write so the blocked-then-resumed case makes fewer syscalls.
+            while let Ok(more) = rx.try_recv() {
+                buf.extend_from_slice(&more);
+            }
+            if writer.write_all(&buf).is_err() {
+                break;
+            }
+            let _ = writer.flush();
+        }
+    })
+}
+
+/// Kills the shell and reaps it. `portable_pty`'s Unix `kill` sends SIGHUP and
+/// then waits in short sleeps before escalating to SIGKILL, so callers run this
+/// off the async runtime and outside any lock they share with other tabs.
+fn terminate_child(child: &Mutex<Box<dyn Child + Send + Sync>>) {
+    if let Ok(mut child) = child.lock() {
+        let _ = child.kill();
+        let _ = child.try_wait();
+    }
 }
 
 #[derive(Clone)]
@@ -114,10 +152,13 @@ impl PtyManager {
             .try_clone_reader()
             .map_err(|e| format!("Failed to clone PTY reader: {e}"))?;
 
+        let (writer_tx, writer_rx) = mpsc::channel::<Vec<u8>>();
+        spawn_writer_thread(writer, writer_rx);
+
         let session = Arc::new(LocalPtySession {
             id: session_id.clone(),
             master: Arc::new(Mutex::new(pair.master)),
-            writer: Arc::new(Mutex::new(writer)),
+            writer_tx,
             child: Arc::new(Mutex::new(child)),
         });
 
@@ -217,18 +258,26 @@ impl PtyManager {
     }
 
     /// Write user keyboard input to the running PTY process.
+    ///
+    /// The bytes are queued to the session's writer thread and this returns
+    /// immediately, so a program that stopped reading its input can never hold
+    /// up typing in this or any other tab.
     pub async fn write(&self, session_id: &str, data: &[u8]) -> Result<(), String> {
-        let sessions = self.sessions.read().await;
-        let session = sessions
-            .get(session_id)
-            .ok_or_else(|| format!("Local PTY session '{session_id}' not found"))?;
+        if data.is_empty() {
+            return Ok(());
+        }
 
-        let mut writer = session.writer.lock().map_err(|e| e.to_string())?;
-        writer
-            .write_all(data)
-            .map_err(|e| format!("PTY write failed: {e}"))?;
-        writer.flush().map_err(|e| format!("PTY flush failed: {e}"))?;
-        Ok(())
+        let tx = {
+            let sessions = self.sessions.read().await;
+            sessions
+                .get(session_id)
+                .ok_or_else(|| format!("Local PTY session '{session_id}' not found"))?
+                .writer_tx
+                .clone()
+        };
+
+        tx.send(data.to_vec())
+            .map_err(|_| format!("Local PTY session '{session_id}' is no longer running"))
     }
 
     /// Resize PTY dimensions when window or split pane dimensions change.
@@ -255,34 +304,33 @@ impl PtyManager {
 
     /// Terminate a running PTY session and clean up.
     pub async fn kill(&self, session_id: &str) -> Result<(), String> {
-        let mut sessions = self.sessions.write().await;
-        if let Some(session) = sessions.remove(session_id) {
-            if let Ok(mut child) = session.child.lock() {
-                let _ = child.kill();
-                let _ = child.try_wait();
-            }
+        // Drop the map lock before touching the child: killing and reaping can
+        // sleep, and it must not hold up `write` or `spawn` in other tabs.
+        let session = {
+            let mut sessions = self.sessions.write().await;
+            sessions.remove(session_id)
+        };
+        if let Some(session) = session {
+            let _ = tokio::task::spawn_blocking(move || terminate_child(&session.child)).await;
         }
         Ok(())
     }
 
     /// Terminate all running PTY sessions (called on application shutdown).
     pub async fn kill_all(&self) {
-        let mut sessions = self.sessions.write().await;
-        for (_, session) in sessions.drain() {
-            if let Ok(mut child) = session.child.lock() {
-                let _ = child.kill();
-                let _ = child.try_wait();
-            }
+        let sessions: Vec<Arc<LocalPtySession>> = {
+            let mut sessions = self.sessions.write().await;
+            sessions.drain().map(|(_, session)| session).collect()
+        };
+        for session in sessions {
+            let _ = tokio::task::spawn_blocking(move || terminate_child(&session.child)).await;
         }
     }
 }
 
 impl Drop for LocalPtySession {
     fn drop(&mut self) {
-        if let Ok(mut child) = self.child.lock() {
-            let _ = child.kill();
-            let _ = child.try_wait();
-        }
+        terminate_child(&self.child);
     }
 }
 
@@ -467,6 +515,144 @@ mod tests {
         assert!(
             path.contains(&bin.to_string_lossy().to_string()),
             "login shell did not load ~/.profile PATH: {path}"
+        );
+    }
+
+    #[test]
+    fn test_writer_thread_preserves_order_and_exits_on_close() {
+        struct Spy(Arc<Mutex<Vec<u8>>>);
+        impl Write for Spy {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let sink = Arc::new(Mutex::new(Vec::new()));
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let handle = spawn_writer_thread(Box::new(Spy(sink.clone())), rx);
+
+        tx.send(b"abc".to_vec()).unwrap();
+        tx.send(b"def".to_vec()).unwrap();
+        tx.send(b"ghi".to_vec()).unwrap();
+        // Closing the session drops the sender; the thread must finish and exit.
+        drop(tx);
+        handle.join().unwrap();
+
+        assert_eq!(&sink.lock().unwrap()[..], b"abcdefghi");
+    }
+
+    /// End-to-end through the writer thread: input queued for a live child must
+    /// reach it in order, across chunk boundaries (a line typed in pieces).
+    #[cfg(unix)]
+    #[test]
+    fn test_writer_thread_delivers_input_to_live_child() {
+        if !std::path::Path::new("/bin/cat").exists() {
+            return;
+        }
+
+        let pty_system = native_pty_system();
+        let pair = pty_system
+            .openpty(PtySize {
+                rows: 10,
+                cols: 40,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .unwrap();
+
+        let mut child = pair
+            .slave
+            .spawn_command(CommandBuilder::new("/bin/cat"))
+            .unwrap();
+        let writer = pair.master.take_writer().unwrap();
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        drop(pair.slave);
+
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let handle = spawn_writer_thread(writer, rx);
+
+        let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 1024];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 || out_tx.send(buf[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+
+        tx.send(b"ab".to_vec()).unwrap();
+        tx.send(b"cd".to_vec()).unwrap();
+        tx.send(b"\n".to_vec()).unwrap();
+
+        // The terminal echoes what it was given, so "abcd" appearing means all
+        // three chunks arrived in order.
+        let mut seen = String::new();
+        while !seen.contains("abcd") {
+            let chunk = out_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("no output from cat within 2s");
+            seen.push_str(&String::from_utf8_lossy(&chunk));
+        }
+
+        let _ = child.kill();
+        let _ = child.try_wait();
+        drop(tx);
+        handle.join().unwrap();
+    }
+
+    /// Regression test for the local terminal freezing on a foreground program
+    /// that stops reading its input: the kernel's PTY input buffer holds about a
+    /// kilobyte, after which writing to the master blocks. Queuing input must
+    /// stay instant no matter how long the writer thread is stuck.
+    #[cfg(unix)]
+    #[test]
+    fn test_write_queue_does_not_block_on_unread_pty() {
+        if !std::path::Path::new("/bin/sleep").exists() {
+            return;
+        }
+
+        let pty_system = native_pty_system();
+        let pair = pty_system
+            .openpty(PtySize {
+                rows: 10,
+                cols: 40,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .unwrap();
+
+        let mut cmd = CommandBuilder::new("/bin/sleep");
+        cmd.arg("30");
+        let mut child = pair.slave.spawn_command(cmd).unwrap();
+        let writer = pair.master.take_writer().unwrap();
+        // Only the child holds the slave side now, so killing it unblocks the
+        // writer thread with EIO.
+        drop(pair.slave);
+
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let handle = spawn_writer_thread(writer, rx);
+
+        // Far more than the PTY input buffer: the writer thread is stuck in
+        // write_all almost immediately.
+        let started = std::time::Instant::now();
+        for _ in 0..64 {
+            tx.send(vec![b'x'; 1024]).unwrap();
+        }
+        let enqueue = started.elapsed();
+
+        let _ = child.kill();
+        let _ = child.try_wait();
+        drop(tx);
+        handle.join().unwrap();
+
+        assert!(
+            enqueue < std::time::Duration::from_millis(500),
+            "queuing local terminal input blocked for {enqueue:?}"
         );
     }
 

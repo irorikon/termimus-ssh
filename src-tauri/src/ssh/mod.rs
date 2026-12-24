@@ -29,6 +29,34 @@ pub fn configure_tcp_stream(stream: &tokio::net::TcpStream) {
 /// `EHOSTUNREACH` ("No route to host") on macOS/BSD.
 const MACOS_EHOSTUNREACH: i32 = 65;
 
+/// How long `disconnect` waits for the SSH DISCONNECT message to be handed to
+/// the connection. Queuing it is immediate unless the connection is wedged (a
+/// slept laptop, a dropped VPN, a black-holed TCP flow), and a tab close must
+/// not hang on a connection that will never answer.
+const DISCONNECT_SEND_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Asks the peer to disconnect, waiting at most [`DISCONNECT_SEND_TIMEOUT`].
+/// Errors and timeouts are ignored: the session is already out of our map and
+/// its channels are being torn down, so a wedged connection has nothing left
+/// to be told.
+async fn disconnect_with_timeout(handle: &Handle<SshClientHandler>) {
+    let _ = tokio::time::timeout(
+        DISCONNECT_SEND_TIMEOUT,
+        handle.disconnect(Disconnect::ByApplication, "", "en"),
+    )
+    .await;
+}
+
+/// Tells the peer we are leaving, on the session's own connection and (if it
+/// was reached through one) on its bastion, in parallel and both bounded.
+async fn disconnect_session(session: &SshSession) {
+    tokio::join!(disconnect_with_timeout(&session.handle), async {
+        if let Some(jump) = session._jump_handle.as_ref() {
+            disconnect_with_timeout(jump).await;
+        }
+    });
+}
+
 const LOCAL_NETWORK_HINT: &str = "If this host is on your local network, macOS may be blocking \
 Termimus: allow it in System Settings > Privacy & Security > Local Network, then restart Termimus.";
 
@@ -880,14 +908,13 @@ impl SessionManager {
         }
 
         // Clean up any stale existing session with this ID before starting fresh
-        {
+        let stale = {
             let mut sessions = self.sessions.write().await;
-            if let Some(old_session) = sessions.remove(&session_id) {
-                let _ = old_session.handle.disconnect(Disconnect::ByApplication, "", "en").await;
-                if let Some(ref jump) = old_session._jump_handle {
-                    let _ = jump.disconnect(Disconnect::ByApplication, "", "en").await;
-                }
-            }
+            sessions.remove(&session_id)
+        };
+        if let Some(old_session) = stale {
+            // Outside the map lock: this is network work (see `disconnect`).
+            disconnect_session(&old_session).await;
         }
 
         let res = self
@@ -1132,8 +1159,33 @@ impl SessionManager {
         let sid_for_output = session_id.clone();
 
         // Worker task: stream server output to frontend & handle incoming commands (write & resize)
+        //
+        // The channel is split into a read half and a write half that run as two
+        // tasks. Sending input can wait on the remote window (a program that stops
+        // reading, a large paste, a slow link); while it does, the read half must
+        // keep draining server output, otherwise the whole connection stalls —
+        // output stops being emitted and the queued input behind it never goes out.
         tokio::spawn(async move {
-            let mut channel = channel;
+            let (mut read_half, write_half) = channel.split();
+
+            let writer = tokio::spawn(async move {
+                while let Some(cmd) = cmd_rx.recv().await {
+                    match cmd {
+                        SessionCommand::Data(data) => {
+                            if write_half.data(&data[..]).await.is_err() {
+                                break;
+                            }
+                        }
+                        SessionCommand::Resize { cols, rows } => {
+                            // Safeguard: Ignore 0 or near-zero window sizes caused by hidden DOM elements
+                            if cols >= 15 && rows >= 4 {
+                                let _ = write_half.window_change(cols, rows, 0, 0).await;
+                            }
+                        }
+                    }
+                }
+            });
+
             // Adaptive output coalescing:
             // 1. When the channel is idle (interactive keystroke echo, prompt display),
             //    emit immediately (0ms latency) and start a short cooldown timer.
@@ -1153,7 +1205,7 @@ impl SessionManager {
                 };
 
                 tokio::select! {
-                    msg = channel.wait() => {
+                    msg = read_half.wait() => {
                         match msg {
                             Some(russh::ChannelMsg::Data { ref data }) => {
                                 match flush_deadline {
@@ -1202,22 +1254,12 @@ impl SessionManager {
                         }
                         flush_deadline = None;
                     }
-                    cmd = cmd_rx.recv() => {
-                        match cmd {
-                            Some(SessionCommand::Data(data)) => {
-                                let _ = channel.data(&data[..]).await;
-                            }
-                            Some(SessionCommand::Resize { cols, rows }) => {
-                                // Safeguard: Ignore 0 or near-zero window sizes caused by hidden DOM elements
-                                if cols >= 15 && rows >= 4 {
-                                    let _ = channel.window_change(cols, rows, 0, 0).await;
-                                }
-                            }
-                            None => break,
-                        }
-                    }
                 }
             }
+
+            // The shell exited or the connection dropped: stop the writer task so
+            // it can't stay parked on a window update that will never come.
+            writer.abort();
         });
 
         // Spawn OS detection in the background via a separate exec channel.
@@ -1281,17 +1323,16 @@ impl SessionManager {
     }
 
     pub async fn disconnect(&self, session_id: &str) -> Result<(), String> {
-        let mut sessions = self.sessions.write().await;
-        if let Some(session) = sessions.remove(session_id) {
-            let _ = session
-                .handle
-                .disconnect(Disconnect::ByApplication, "", "en")
-                .await;
-            // Close the bastion connection too (mirrors the stale-session
-            // cleanup in connect()), instead of relying on drop alone.
-            if let Some(ref jump) = session._jump_handle {
-                let _ = jump.disconnect(Disconnect::ByApplication, "", "en").await;
-            }
+        // Take the session out of the map and drop the map lock before doing any
+        // network work. Queuing the DISCONNECT message can wait on a wedged
+        // connection, and holding the map lock across that await stalled `write`
+        // and `resize` in every other open session.
+        let session = {
+            let mut sessions = self.sessions.write().await;
+            sessions.remove(session_id)
+        };
+        if let Some(session) = session {
+            disconnect_session(&session).await;
         } else if self.connecting.lock().await.contains(session_id) {
             // No registered session, but a connect is in flight for this id —
             // the tab was closed mid-connect. Mark it so do_connect aborts at
@@ -1373,13 +1414,27 @@ impl SessionManager {
     /// application exits, so servers see a proper SSH disconnect message
     /// instead of a dropped TCP socket.
     pub async fn disconnect_all(&self) {
-        let ids: Vec<String> = {
-            let sessions = self.sessions.read().await;
-            sessions.keys().cloned().collect()
+        let sessions: Vec<Arc<SshSession>> = {
+            let mut sessions = self.sessions.write().await;
+            sessions.drain().map(|(_, session)| session).collect()
         };
-        for id in ids {
-            let _ = self.disconnect(&id).await;
+        // Connect attempts still in flight have no session to remove: mark them
+        // so each one aborts at its next checkpoint, exactly as closing its tab
+        // would (see `disconnect`).
+        {
+            let connecting = self.connecting.lock().await;
+            let mut cancelled = self.cancelled.lock().await;
+            for id in connecting.iter() {
+                cancelled.insert(id.clone());
+            }
         }
+        // All at once: one wedged connection can cost a whole
+        // DISCONNECT_SEND_TIMEOUT, and app exit shouldn't pay that per tab.
+        let mut tasks = tokio::task::JoinSet::new();
+        for session in sessions {
+            tasks.spawn(async move { disconnect_session(&session).await });
+        }
+        while tasks.join_next().await.is_some() {}
     }
 }
 
