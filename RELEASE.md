@@ -111,25 +111,73 @@ Two GitHub Actions workflows run automatically and in parallel:
 
 ### A. Desktop App Build (`.github/workflows/release.yml`)
 
-Five virtual machines run simultaneously using `tauri-apps/tauri-action@v1` (Node.js 22) on this fork:
+Three virtual machines run simultaneously using `tauri-apps/tauri-action@v1` (Node.js 22) on this fork. The two macOS rows stay commented out in the matrix: this GitHub account has no macOS runner minutes, so a `macos-latest` job only queues for 15 minutes and is then cancelled — the macOS installers are built locally instead (see "macOS build (local)" below).
 
 | Runner | Tauri Args | Output Artifacts |
 |---|---|---|
 | `ubuntu-22.04` | `--bundles deb,rpm,appimage` | x64 `.deb` (Debian/Ubuntu) · `.rpm` (Fedora/openSUSE) · `.AppImage` (portable, most distros) |
 | `ubuntu-22.04-arm` | `--bundles deb,rpm,appimage` | The same three formats for ARM64 |
-| `macos-latest` | `--target aarch64-apple-darwin` | `Termimus_X.Y.Z_aarch64.dmg` — Apple Silicon build |
-| `macos-latest` | `--target universal-apple-darwin` | `Termimus_X.Y.Z_universal.dmg` — Universal binary (Intel `x86_64` + Apple Silicon `arm64`) |
 | `windows-latest` | `--bundles msi,nsis` | `.msi` (Windows Installer) · `.exe` (NSIS setup executable) |
+| `macos-latest` (commented out) | `--target aarch64-apple-darwin` | `Termimus_X.Y.Z_aarch64.dmg` — Apple Silicon build |
+| `macos-latest` (commented out) | `--target universal-apple-darwin` | `Termimus_X.Y.Z_universal.dmg` — Universal binary (Intel `x86_64` + Apple Silicon `arm64`) |
 
-> **macOS builds:** both `.dmg` files are ad-hoc signed (`bundle.macOS.signingIdentity: "-"` in `src-tauri/tauri.conf.json`), so macOS no longer reports the app as damaged, but they are not signed with a Developer ID and not notarized — the first launch needs right-click → Open (see the macOS note in `README.md`). Because this fork has no updater signing key yet, the macOS rows do not pass `--config src-tauri/tauri.release.conf.json`, so no `.app.tar.gz` updater bundle is attached and `install/install.sh` cannot install on macOS yet.
+> **macOS builds:** both `.dmg` files are ad-hoc signed (`bundle.macOS.signingIdentity: "-"` in `src-tauri/tauri.conf.json`), so macOS does not report the app as damaged, but they are not signed with a Developer ID and not notarized — the first launch needs right-click → Open (see the macOS note in `README.md`).
+
+> **Updater artifacts:** every row passes `--config src-tauri/tauri.release.conf.json` (`bundle.createUpdaterArtifacts: true`) and the workflow passes the secrets `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, so Tauri also builds the files the in-app updater downloads, each with a `.sig`: `Termimus_X.Y.Z_amd64.AppImage.tar.gz` / `Termimus_X.Y.Z_aarch64.AppImage.tar.gz` on Linux, the NSIS setup executable on Windows, and `Termimus_X.Y.Z_aarch64.app.tar.gz` / `Termimus_X.Y.Z_universal.app.tar.gz` from the local macOS build. `tauri-action` writes `latest.json` into the draft release and merges the platforms of every row.
 
 > ⏳ Estimated build time: **12–20 minutes** (native Rust compilation on each platform).
 
-**In-app updates (not enabled yet on this fork).** The in-app updater was merged from upstream and reads `latest.json` from `https://github.com/irorikon/termimus-ssh/releases/latest/download/latest.json`. It only works once this fork has its own signing key: generate one with `bunx tauri signer generate`, put the public key in `plugins.updater.pubkey` of `src-tauri/tauri.conf.json` (the committed key is still upstream's), add the private key and its password as the repository secrets `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, and add `--config src-tauri/tauri.release.conf.json` to the `args` of every matrix row. Until then the workflow builds without `.sig` files and `latest.json`; the Update button reports an error instead of installing.
+**In-app updates.** The in-app updater reads `latest.json` from `https://github.com/irorikon/termimus-ssh/releases/latest/download/latest.json` and checks every download against `plugins.updater.pubkey` in `src-tauri/tauri.conf.json` — this fork's own key, generated with `bunx tauri signer generate`. `plugins.updater.requireSignedVersion` is on, so each signature also carries the version it was built for (`tauri build` adds it; `tauri signer sign` needs `--app-version`).
 
-- Once enabled, the signing key lives in the repository secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; its public half is `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`.
-- **Keep a backup of the key and its password outside GitHub.** Installed apps only accept updates signed with it: if it is lost, every user has to install the next release by hand.
-- Local builds are not signed and need no key. Signing is turned on by `src-tauri/tauri.release.conf.json`, which only the workflow will use once the key is configured.
+- The private key and its password live in the repository secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; the public half is `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`.
+- **Keep a backup of the key and its password outside GitHub.** Installed apps only accept updates signed with it: if it is lost, every user has to install the next release by hand (and a new key means one manual install for everyone).
+- Local build steps that export the same two environment variables sign their output too; without them the build is unsigned (no `.sig`), so it cannot serve as an in-app update.
+- Builds released before the fork had its own key (0.10.x, and any 0.11.0 build that still carried upstream's `pubkey`) verify against upstream's key, so they need one last manual install of the first properly signed release.
+
+#### macOS build (local)
+
+Run on an Apple Silicon Mac with Node, the Rust toolchain and both macOS targets (`rustup target add aarch64-apple-darwin x86_64-apple-darwin`), from the repository root:
+
+```bash
+export TAURI_SIGNING_PRIVATE_KEY="$(cat ~/.config/termimus-release/updater.key)"
+export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$(cat ~/.config/termimus-release/updater.password)"
+
+# Apple Silicon
+npx tauri build --target aarch64-apple-darwin --bundles app,dmg \
+  --config src-tauri/tauri.release.conf.json
+
+# Universal (Intel + Apple Silicon)
+npx tauri build --target universal-apple-darwin --bundles app,dmg \
+  --config src-tauri/tauri.release.conf.json
+```
+
+`--config src-tauri/tauri.release.conf.json` turns on the updater artifacts; the two exported variables sign them. If `bun` is not installed, add `--config '{"build":{"beforeBuildCommand":"npm run build"}}'` (the default command is `bun run build`).
+
+Results under `src-tauri/target/<target>/release/bundle/` (each build overwrites `macos/`, so upload each target before building the next):
+
+| Local file | Upload as | Notes |
+|---|---|---|
+| `dmg/Termimus_X.Y.Z_aarch64.dmg` | `Termimus_X.Y.Z_aarch64.dmg` | Apple Silicon installer |
+| `dmg/Termimus_X.Y.Z_universal.dmg` | `Termimus_X.Y.Z_universal.dmg` | Intel + Apple Silicon installer |
+| `macos/Termimus.app.tar.gz` (aarch64 build) | `Termimus_X.Y.Z_aarch64.app.tar.gz` | updater bundle |
+| `macos/Termimus.app.tar.gz.sig` (aarch64 build) | `Termimus_X.Y.Z_aarch64.app.tar.gz.sig` | its signature |
+| `macos/Termimus.app.tar.gz` (universal build) | `Termimus_X.Y.Z_universal.app.tar.gz` | updater bundle — the file `install/install.sh` installs on macOS |
+| `macos/Termimus.app.tar.gz.sig` (universal build) | `Termimus_X.Y.Z_universal.app.tar.gz.sig` | its signature |
+
+Then download `latest.json` from the draft release, add the two macOS platforms, and upload it back (the file the CI wrote only has Linux and Windows — `platforms` entries hold `signature` = the `.sig` file's text and `url` = the release download link):
+
+```json
+"darwin-aarch64": {
+  "signature": "<contents of Termimus_X.Y.Z_aarch64.app.tar.gz.sig>",
+  "url": "https://github.com/irorikon/termimus-ssh/releases/latest/download/Termimus_X.Y.Z_aarch64.app.tar.gz"
+},
+"darwin-x86_64": {
+  "signature": "<contents of Termimus_X.Y.Z_universal.app.tar.gz.sig>",
+  "url": "https://github.com/irorikon/termimus-ssh/releases/latest/download/Termimus_X.Y.Z_universal.app.tar.gz"
+}
+```
+
+> CI re-uploads `latest.json` on every run and merges the platforms already in the release, so macOS entries survive a re-run once they are in the draft asset.
 
 ### B. Docker Image Build (`.github/workflows/docker.yml`)
 Builds a multi-architecture container (`linux/amd64` + `linux/arm64`) for the Go sync server and publishes to GitHub Container Registry:
@@ -157,11 +205,11 @@ Because `releaseDraft: true` is set in the workflow, all installer files are att
 2. Open the **Releases** tab:
    `https://github.com/irorikon/termimus-ssh/releases`
 
-3. You will see a **Draft** release titled `Termimus vX.Y.Z` with all installer files already attached (`.deb`, `.rpm`, `.AppImage`, `.dmg` for Apple Silicon and Universal, `.msi`, `.exe`).
+3. You will see a **Draft** release titled `Termimus vX.Y.Z` with the CI installers already attached (`.deb`, `.rpm`, `.AppImage` for x64 and ARM64, `.msi`, `.exe`, their `.sig` files and `latest.json`). Add the locally built macOS files (see "macOS build (local)" above): the two `.dmg` files, the two `.app.tar.gz` files with their `.sig`, and the `darwin-aarch64` / `darwin-x86_64` entries in `latest.json`.
 
 4. Click **Edit** (pencil icon) on the draft:
    - Fill in or adjust the release notes.
-   - **Do not delete or rename the attached installer files.** `install/install.sh` and `install/install.ps1` find them by name (the macOS `.dmg` is matched by architecture; `install/install.sh` on macOS also needs the `.app.tar.gz`, which appears only once updater artifacts are enabled).
+   - **Do not delete or rename the attached installer files.** `install/install.sh` and `install/install.ps1` find them by name (the macOS `.dmg` is matched by architecture; `install/install.sh` on macOS also needs the `_universal.app.tar.gz` updater bundle).
 
 5. Click the green **Publish release** button.
 

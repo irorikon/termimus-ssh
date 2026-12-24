@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Update from inside the app** — Settings → General downloads and installs a
+  new version without opening the browser. Termimus checks the download's
+  signature, and restarts only when you say so, after showing which sessions
+  and tunnels will end. Builds released before this one need one last manual
+  update. (#118)
+
 - **FIDO2 security keys on Linux** — log in with an existing OpenSSH
   `ed25519-sk` or `ecdsa-sk` key on a hardware token such as a YubiKey.
   Import the key handle in Keychain and assign it to a host; Termimus asks
@@ -39,9 +45,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it jumps, and a light sweeps across the selected text when you copy it. They
   stay off when your system asks for reduced motion. (#110)
 
-- **One-command install** — install or update Termimus on Linux and Windows by
-  pasting one command from the README. It picks the right installer for your
-  system and verifies the download first. (#117)
+- **One-command install** — install or update Termimus on Linux, macOS and
+  Windows by pasting one command from the README. It picks the right installer
+  for your system and verifies the download first. (#117)
 
 - **RPM packages and Linux ARM64** — releases now include an `.rpm` for Fedora
   and openSUSE, and every Linux format is also built for 64-bit ARM. (#117)

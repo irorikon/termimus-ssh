@@ -63,8 +63,6 @@ The script picks the right installer for your system and checks its SHA-256 dige
 curl -fsSL https://raw.githubusercontent.com/irorikon/termimus-ssh/main/install/install.sh | sh
 ```
 
-> On macOS the script needs the signed `_universal.app.tar.gz` build; until the signing key is configured for this fork, download the `.dmg` from Releases instead.
-
 **Windows** (PowerShell)
 
 ```powershell

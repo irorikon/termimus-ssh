@@ -16,15 +16,22 @@ jobs:
       matrix:
         include:
           - platform: 'ubuntu-22.04'
-            args: '--bundles deb,rpm,appimage'
+            args: '--bundles deb,rpm,appimage --config src-tauri/tauri.release.conf.json'
           - platform: 'ubuntu-22.04-arm'
-            args: '--bundles deb,rpm,appimage'
-          - platform: 'macos-latest'
-            args: '--target aarch64-apple-darwin'
-          - platform: 'macos-latest'
-            args: '--target universal-apple-darwin'
+            args: '--bundles deb,rpm,appimage --config src-tauri/tauri.release.conf.json'
+          # macOS is commented out: this GitHub account has no macOS runner
+          # minutes, so a `macos-latest` job queues for 15 minutes and is then
+          # cancelled. The `.dmg` files, the `.app.tar.gz` updater bundle and
+          # its `.sig` are built locally on an Apple Silicon Mac and attached
+          # to the draft release by hand — see RELEASE.md ("macOS build
+          # (local)"). Uncomment these two rows (and the Rust targets in the
+          # "Set up Rust (stable)" step) when macOS minutes are available.
+          # - platform: 'macos-latest'
+          #   args: '--target aarch64-apple-darwin --config src-tauri/tauri.release.conf.json'
+          # - platform: 'macos-latest'
+          #   args: '--target universal-apple-darwin --config src-tauri/tauri.release.conf.json'
           - platform: 'windows-latest'
-            args: '--bundles msi,nsis'
+            args: '--bundles msi,nsis --config src-tauri/tauri.release.conf.json'
 
     runs-on: ${{ matrix.platform }}
 
@@ -49,8 +56,9 @@ jobs:
 
       - name: Set up Rust (stable)
         uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+        # Uncomment together with the macOS rows in the matrix.
+        # with:
+        #   targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
@@ -64,9 +72,9 @@ jobs:
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # In-app updater signing is not enabled on this fork yet: these two
-          # secrets do not exist, so no .sig files / latest.json are produced.
-          # See RELEASE.md ("In-app updates") to turn it on.
+          # Signs the files the in-app updater downloads (see RELEASE.md)
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: 'Termimus ${{ github.ref_name }}'
