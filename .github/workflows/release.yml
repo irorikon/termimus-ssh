@@ -19,8 +19,10 @@ jobs:
             args: '--bundles deb,rpm,appimage'
           - platform: 'ubuntu-22.04-arm'
             args: '--bundles deb,rpm,appimage'
-          # - platform: 'macos-latest'
-          #   args: '--target universal-apple-darwin'
+          - platform: 'macos-latest'
+            args: '--target aarch64-apple-darwin'
+          - platform: 'macos-latest'
+            args: '--target universal-apple-darwin'
           - platform: 'windows-latest'
             args: '--bundles msi,nsis'
 
@@ -82,7 +84,7 @@ jobs:
             | Platform | File | Notes |
             |---|---|---|
             | Linux | `.deb` / `.rpm` / `.AppImage` | Attached below (x64 and ARM64) |
-            | macOS | `.dmg` | Universal binary (Intel + Apple Silicon), ad-hoc signed — right-click → Open on first launch |
+            | macOS | `.dmg` | Apple Silicon `aarch64` and Universal (Intel + Apple Silicon) builds, ad-hoc signed — right-click → Open on first launch |
             | Windows | `.msi` / `.exe` | Attached below |
 
             ### 🐳 Self-Hosted Sync Server (Docker)

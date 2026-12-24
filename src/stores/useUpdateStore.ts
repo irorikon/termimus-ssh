@@ -41,7 +41,7 @@ export function isNewerVersion(latest: string, current: string): boolean {
 }
 
 export const useUpdateStore = create<UpdateState>((set, get) => ({
-  currentVersion: "0.10.3",
+  currentVersion: "0.11.0",
   latestVersion: null,
   hasUpdate: false,
   releaseUrl: "https://github.com/irorikon/termimus-ssh/releases",

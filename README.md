@@ -6,11 +6,11 @@
 
 <p align="center">
   <strong>The Local-First, Zero-Knowledge SSH Client & Server Management Suite</strong><br>
-  A modern, self-hosted Termius alternative for Linux, macOS, and Windows · <strong>v0.10.3</strong>
+  A modern, self-hosted Termius alternative for Linux, macOS, and Windows · <strong>v0.11.0</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/irorikon/termimus-ssh/releases"><img src="https://img.shields.io/badge/release-v0.10.3-00d2b4.svg?style=flat&label=version" alt="Version v0.10.3" /></a>
+  <a href="https://github.com/irorikon/termimus-ssh/releases"><img src="https://img.shields.io/badge/release-v0.11.0-00d2b4.svg?style=flat&label=version" alt="Version v0.11.0" /></a>
   <a href="https://github.com/irorikon/termimus-ssh/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" /></a>
   <a href="https://github.com/irorikon/termimus-ssh/pkgs/container/termimus-sync"><img src="https://img.shields.io/badge/docker-ghcr.io-blue?logo=docker" alt="Docker Image" /></a>
   <img src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-brightgreen" alt="Platforms" />
@@ -39,8 +39,8 @@ Prebuilt installers for every release are published automatically to the **[GitH
 
 | Platform | Installer | Notes |
 |---|---|---|
-| 🐧 Linux | `.deb` / `.rpm` / `.AppImage` | Debian/Ubuntu package, Fedora/openSUSE package, or portable AppImage. Needs glibc 2.35+ (Ubuntu 22.04, Debian 12 or later). `.rpm` and ARM64 builds start with the first release after v0.10.3 |
-| 🍎 macOS | `.dmg` | Universal binary — runs natively on both Intel and Apple Silicon |
+| 🐧 Linux | `.deb` / `.rpm` / `.AppImage` | Debian/Ubuntu package, Fedora/openSUSE package, or portable AppImage, for x64 and ARM64. Needs glibc 2.35+ (Ubuntu 22.04, Debian 12 or later) |
+| 🍎 macOS | `.dmg` | Apple Silicon (`aarch64`) and Universal (Intel + Apple Silicon) builds |
 | 🪟 Windows | `.msi` / `.exe` | MSI installer or NSIS setup executable |
 
 > **macOS note:** macOS builds are signed with a local ad-hoc signature, not a Developer ID, and are not notarized, so macOS cannot verify the developer. On first launch, copy the app into Applications and either right-click → **Open**, or allow it from System Settings → Privacy & Security → Open Anyway, or clear the quarantine flag once:
@@ -175,8 +175,8 @@ The vault stores the OpenSSH handle, never the token's private key or PIN. SSH u
 
 | Component | Version | Package |
 |---|---|---|
-| Desktop Client (Tauri + Rust + React) | `v0.10.3` | [Releases](https://github.com/irorikon/termimus-ssh/releases) |
-| Self-Hosted Sync Server (Go) | `v0.10.3` | [`ghcr.io/termimus/termimus-sync`](https://github.com/termimus/termimus-sync) |
+| Desktop Client (Tauri + Rust + React) | `v0.11.0` | [Releases](https://github.com/irorikon/termimus-ssh/releases) |
+| Self-Hosted Sync Server (Go) | `v0.11.0` | [`ghcr.io/termimus/termimus-sync`](https://github.com/termimus/termimus-sync) |
 
 ---
 

@@ -16,9 +16,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS is left out on this fork: install.sh installs the signed
-        # `_universal.app.tar.gz`, which is only built once the updater signing
-        # key is configured (see RELEASE.md). Add macos-latest back then.
+        # macOS is left out on this fork: install.sh installs the
+        # `_universal.app.tar.gz` updater bundle, which is only built once the
+        # fork has its own updater signing key (see RELEASE.md). Add
+        # macos-latest back then.
         os: [ubuntu-22.04]
     runs-on: ${{ matrix.os }}
     steps:

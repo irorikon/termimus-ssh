@@ -20,7 +20,7 @@ Termimus follows the **SemVer (`vMAJOR.MINOR.PATCH`)** standard:
 
 ## 2. Pre-Release Checklist (Required Before Tagging)
 
-Before creating a Git release tag, verify that the version number is **identical in all 4 files**:
+Before creating a Git release tag, verify that the version number is **identical in all 6 files**:
 
 ### Files to Update
 
@@ -40,8 +40,20 @@ version = "X.Y.Z"
 "version": "X.Y.Z"
 ```
 
-**`README.md`** — update the version badge and component version table:
+**`src/stores/useUpdateStore.ts`**
+```ts
+currentVersion: "X.Y.Z",
+```
+
+**`server/internal/handlers/handlers.go`** — the `version` field of the `/health` response:
+```go
+"version": "X.Y.Z",
+```
+
+**`README.md`** — update the header subtitle, the version badge and the component version table:
 ```markdown
+A modern, self-hosted Termius alternative for Linux, macOS, and Windows · <strong>vX.Y.Z</strong>
+
 ![version](https://img.shields.io/badge/release-vX.Y.Z-...)
 
 | Desktop Client | `vX.Y.Z` |
@@ -99,14 +111,17 @@ Two GitHub Actions workflows run automatically and in parallel:
 
 ### A. Desktop App Build (`.github/workflows/release.yml`)
 
-Three virtual machines run simultaneously using `tauri-apps/tauri-action@v1` (Node.js 22) on this fork. The `macos-latest` row is present but commented out in the workflow; macOS `.dmg` builds are produced locally (ad-hoc signed):
+Five virtual machines run simultaneously using `tauri-apps/tauri-action@v1` (Node.js 22) on this fork:
 
 | Runner | Tauri Args | Output Artifacts |
 |---|---|---|
 | `ubuntu-22.04` | `--bundles deb,rpm,appimage` | x64 `.deb` (Debian/Ubuntu) · `.rpm` (Fedora/openSUSE) · `.AppImage` (portable, most distros) |
 | `ubuntu-22.04-arm` | `--bundles deb,rpm,appimage` | The same three formats for ARM64 |
-| `macos-latest` *(commented out)* | `--target universal-apple-darwin` | `.dmg` — Universal binary (Intel `x86_64` + Apple Silicon `arm64`) |
+| `macos-latest` | `--target aarch64-apple-darwin` | `Termimus_X.Y.Z_aarch64.dmg` — Apple Silicon build |
+| `macos-latest` | `--target universal-apple-darwin` | `Termimus_X.Y.Z_universal.dmg` — Universal binary (Intel `x86_64` + Apple Silicon `arm64`) |
 | `windows-latest` | `--bundles msi,nsis` | `.msi` (Windows Installer) · `.exe` (NSIS setup executable) |
+
+> **macOS builds:** both `.dmg` files are ad-hoc signed (`bundle.macOS.signingIdentity: "-"` in `src-tauri/tauri.conf.json`), so macOS no longer reports the app as damaged, but they are not signed with a Developer ID and not notarized — the first launch needs right-click → Open (see the macOS note in `README.md`). Because this fork has no updater signing key yet, the macOS rows do not pass `--config src-tauri/tauri.release.conf.json`, so no `.app.tar.gz` updater bundle is attached and `install/install.sh` cannot install on macOS yet.
 
 > ⏳ Estimated build time: **12–20 minutes** (native Rust compilation on each platform).
 
@@ -114,7 +129,7 @@ Three virtual machines run simultaneously using `tauri-apps/tauri-action@v1` (No
 
 - Once enabled, the signing key lives in the repository secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; its public half is `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`.
 - **Keep a backup of the key and its password outside GitHub.** Installed apps only accept updates signed with it: if it is lost, every user has to install the next release by hand.
-- Local builds are not signed and need no key. Signing is turned on by `src-tauri/tauri.release.conf.json`, which only the workflow uses.
+- Local builds are not signed and need no key. Signing is turned on by `src-tauri/tauri.release.conf.json`, which only the workflow will use once the key is configured.
 
 ### B. Docker Image Build (`.github/workflows/docker.yml`)
 Builds a multi-architecture container (`linux/amd64` + `linux/arm64`) for the Go sync server and publishes to GitHub Container Registry:
@@ -142,11 +157,11 @@ Because `releaseDraft: true` is set in the workflow, all installer files are att
 2. Open the **Releases** tab:
    `https://github.com/irorikon/termimus-ssh/releases`
 
-3. You will see a **Draft** release titled `Termimus vX.Y.Z` with all installer files already attached (`.deb`, `.rpm`, `.AppImage`, `.dmg`, `.app.tar.gz`, `.msi`, `.exe`).
+3. You will see a **Draft** release titled `Termimus vX.Y.Z` with all installer files already attached (`.deb`, `.rpm`, `.AppImage`, `.dmg` for Apple Silicon and Universal, `.msi`, `.exe`).
 
 4. Click **Edit** (pencil icon) on the draft:
    - Fill in or adjust the release notes.
-   - **Do not delete or rename the attached installer files.** `install/install.sh` and `install/install.ps1` find them by name (macOS uses the `.app.tar.gz`).
+   - **Do not delete or rename the attached installer files.** `install/install.sh` and `install/install.ps1` find them by name (the macOS `.dmg` is matched by architecture; `install/install.sh` on macOS also needs the `.app.tar.gz`, which appears only once updater artifacts are enabled).
 
 5. Click the green **Publish release** button.
 
@@ -170,7 +185,7 @@ When editing and publishing the draft release on GitHub, use this format:
 | Platform | File | Notes |
 |---|---|---|
 | Linux | `.deb` / `.rpm` / `.AppImage` | x64 and ARM64, attached below |
-| macOS | `.dmg` | Universal binary (Intel + Apple Silicon) |
+| macOS | `.dmg` | Apple Silicon `aarch64` and Universal (Intel + Apple Silicon) |
 | Windows | `.msi` / `.exe` | Attach below |
 
 ### 🐳 Self-Hosted Sync Server (Docker)

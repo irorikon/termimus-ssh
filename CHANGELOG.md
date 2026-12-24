@@ -2,12 +2,14 @@
 
 All notable changes to Termimus (desktop app and self-hosted sync server) are
 documented in this file. Full release notes, including contributor credits,
-are on [GitHub Releases](https://github.com/termimus/termimus-ssh/releases).
+are on [GitHub Releases](https://github.com/irorikon/termimus-ssh/releases).
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [0.11.0] - 2026-12-24
 
 ### Added
 
@@ -44,6 +46,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **RPM packages and Linux ARM64** — releases now include an `.rpm` for Fedora
   and openSUSE, and every Linux format is also built for 64-bit ARM. (#117)
 
+- **macOS Apple Silicon download** — releases now ship a dedicated `.dmg` for
+  Apple Silicon next to the Universal build, so Apple Silicon Macs no longer
+  have to download the Intel + Apple Silicon combined app. Both are ad-hoc
+  signed, as before.
+
 ### Changed
 
 - **AI Copilot look** — AI providers now show the logo of their service or model,
@@ -65,25 +72,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.10.3] - 2026-12-24
 
-### Changed
+- **Highlight colors follow each theme's palette** — errors, warnings, success and info lines, IP and MAC addresses and the shell prompt now use the same ANSI colours the terminal itself prints, instead of a separately picked colour that could disagree with the theme.
+- **Settings preview shows the real highlighting** — the theme preview uses the live highlighting rules, on/off switch and per-rule toggles, so it no longer drifts from the terminal.
+- **macOS app signature** — the macOS build is properly ad-hoc signed, so macOS no longer reports the app as damaged after downloading; the first launch may still ask you to confirm the developer (right-click → Open, or System Settings → Privacy & Security → Open Anyway).
+- **Responsive local, serial and SSH terminals** — the local terminal starts a login shell (so Homebrew and similar tools are found), and typing, closing tabs and receiving output no longer stall behind a program that has stopped reading its input or a connection that has gone quiet.
+- **Theme colors reach the shell prompt and remounted terminals** — the `user@host` prompt takes the theme's command colour, and terminals rebuilt in the background pick up the current theme, font and highlight colours when they return.
+- **Outdated snippet hint removed** — the notice asking you to connect a server before running a snippet is gone, now that snippets choose their own terminal or host.
 
-- **Highlight colors come from the terminal palette** — each kind of highlighted text now uses the same ANSI colour in every theme (errors red, warnings yellow, success green, info blue, debug magenta, IP addresses cyan, MAC addresses bright cyan, the shell prompt the theme's bold green) instead of a separately picked colour. Errors, IPs and prompts now match the colours the terminal itself prints, and a few themes no longer use an unrelated accent (the blue prompt in One Dark, the cyan prompt in Nord, the pink prompt in Dracula, for example).
-- **Settings preview uses the real highlighting rules** — the theme preview now colours its sample lines with the same rules, on/off switch and per-rule toggles as the live terminal, including IPv6 and MAC addresses and the shell prompt, instead of a fixed hand-coloured sample that could not stay in sync with the terminal.
-
-### Removed
-
-- **Outdated snippet hint** — the notice telling you to connect a server before snippets can be sent to the shell is gone. The Snippets page can run a snippet by picking an open terminal or a saved host (connecting on demand) or through a local terminal, so the hint no longer matched what the app does; the snippets side panel now only shows a short "No Active Session" status when nothing is connected.
-
-### Fixed
-
-- **Theme colors on the shell prompt** — the `user@host` prompt in a live terminal now takes the theme color for commands, so it looks the same as in the Settings preview. Previously the preview colored the prompt but the terminal left it in the default text color.
-- **Theme changes reach remounted terminals** — a terminal that was rebuilt while it sat in the background (for example after moving its tab to another pane while you were in Settings) now picks up the current theme, font and highlight colors when it comes back instead of showing the old ones.
-- **Local terminal starts a login shell** — the local terminal now launches your shell the way the system terminal does, so its startup files (`~/.zprofile`, `~/.profile`, …) are loaded. Commands installed outside the default system paths, such as Homebrew's `brew`, now work in the local terminal with Termimus opened from the Dock or Finder instead of reporting "command not found".
-- **Serial terminal typing and closing** — keystrokes in a serial-port tab now reach the device within a few milliseconds instead of stalling for a fraction of a second or more, and outgoing data no longer waits behind incoming data from the device. Closing a serial tab releases the port right away, so the device can be opened again immediately and the app no longer holds it open after the tab is gone.
-- **Local terminal typing and closing** — typing in the local terminal is no longer held up when a program running there stops reading its input, and closing a local terminal tab finishes right away instead of waiting for that program, so other tabs keep responding.
-- **SSH terminal freezing while input is backed up** — if the remote program stops reading its input (a paused pager, a very large paste), the terminal now keeps displaying output as it arrives and delivers the queued input as soon as the program reads again, instead of going silent until then.
-- **Closing an SSH tab on a dead connection** — closing a tab whose connection has gone quiet (a sleeping laptop, a dropped VPN) no longer stalls typing and resizing in your other SSH tabs, and the tab closes promptly instead of waiting on the network.
-- **macOS app signature** — the macOS build is now properly signed with a local ad-hoc signature, so macOS no longer reports the app as damaged after downloading. The first launch may still ask you to confirm the developer: right-click → Open, or allow it from System Settings → Privacy & Security → Open Anyway.
+[Full release notes](https://github.com/irorikon/termimus-ssh/releases/tag/v0.10.3)
 
 ## [0.10.2] - 2026-12-24
 
@@ -94,7 +90,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Version moved to Settings** — the app version is shown under Settings → General instead of the sidebar footer.
 - **Ko-fi support links removed** — the donation buttons in the sidebar and in Settings → General are gone.
 
-[Full release notes](https://github.com/termimus/termimus-ssh/releases/tag/v0.10.2)
+[Full release notes](https://github.com/irorikon/termimus-ssh/releases/tag/v0.10.2)
 
 ## [0.10.1] - 2026-12-23
 
@@ -106,7 +102,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Smarter keyword highlighting** — fewer false IP matches, better plural/MAC detection, wrapped-line alignment, and configurable behavior. (#93)
 - **Security** — updated the SSH library's RSA implementation and a cookie library.
 
-[Full release notes](https://github.com/termimus/termimus-ssh/releases/tag/v0.10.1)
+[Full release notes](https://github.com/irorikon/termimus-ssh/releases/tag/v0.10.1)
 
 ## [0.10.0] - 2026-11-26
 
@@ -132,7 +128,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   imports, safer deletes, and workspace/overlay fixes. (#46, #48, #49, #54,
   #65, #66, #73, #75, #76, #77)
 
-[Full release notes](https://github.com/termimus/termimus-ssh/releases/tag/v0.10.0)
+[Full release notes](https://github.com/irorikon/termimus-ssh/releases/tag/v0.10.0)
 
 ## [0.9.0] - 2026-11-12
 
@@ -150,7 +146,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and other dependency updates; terminal and SFTP sessions reject
   server-opened forwarded channels. (#41, #44)
 
-[Full release notes](https://github.com/termimus/termimus-ssh/releases/tag/v0.9.0)
+[Full release notes](https://github.com/irorikon/termimus-ssh/releases/tag/v0.9.0)
 
 ## [0.8.0] - 2026-10-31
 
@@ -169,7 +165,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Closing a tab aborts its in-flight SSH connect and cleans up jump hosts.
   (#20)
 
-[Full release notes](https://github.com/termimus/termimus-ssh/releases/tag/v0.8.0)
+[Full release notes](https://github.com/irorikon/termimus-ssh/releases/tag/v0.8.0)
 
 ## [0.7.0] - 2026-10-09
 
@@ -180,14 +176,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Persistent Home tab** (`Alt+H`) and distraction-free terminal layout.
 - Instant tab switching — terminal tabs stay mounted in the background.
 
-[Full release notes](https://github.com/termimus/termimus-ssh/releases/tag/v0.7.0)
+[Full release notes](https://github.com/irorikon/termimus-ssh/releases/tag/v0.7.0)
 
 ## [0.6.2] - 2026-10-02
 
 - Fixed dropdowns being clipped inside scrollable lists.
 - Fixed the sync Server URL field making `http://` impossible to type.
 
-[Full release notes](https://github.com/termimus/termimus-ssh/releases/tag/v0.6.2)
+[Full release notes](https://github.com/irorikon/termimus-ssh/releases/tag/v0.6.2)
 
 ## [0.6.1] - 2026-10-02
 
@@ -197,7 +193,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sync status badge shows accurate states (Ready, Syncing, Connected,
   Connection error) and checks the relay when the tab opens.
 
-[Full release notes](https://github.com/termimus/termimus-ssh/releases/tag/v0.6.1)
+[Full release notes](https://github.com/irorikon/termimus-ssh/releases/tag/v0.6.1)
 
 ## [0.6.0] - 2026-10-02
 
@@ -212,12 +208,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sync: last-write-wins for folders and debounced auto-push. (#7)
 - macOS fullscreen and `F11` / `Cmd+Ctrl+F` shortcuts. (#9)
 
-[Full release notes](https://github.com/termimus/termimus-ssh/releases/tag/v0.6.0)
+[Full release notes](https://github.com/irorikon/termimus-ssh/releases/tag/v0.6.0)
 
 ## Pre-releases (0.1.0 – 0.5.1)
 
 Early development builds, summarized. See
-[GitHub Releases](https://github.com/termimus/termimus-ssh/releases) for
+[GitHub Releases](https://github.com/irorikon/termimus-ssh/releases) for
 details.
 
 - **0.5.1** (2026-09-30) — SSH ProxyJump / bastion hosts, terminal search
@@ -244,14 +240,15 @@ details.
 - **0.1.0 / 0.1.1** (2026-09-23) — initial release: SSH terminal, SFTP,
   encrypted keychain, port forwarding, snippets, optional self-hosted sync.
 
-[Unreleased]: https://github.com/termimus/termimus-ssh/compare/v0.10.3...HEAD
-[0.10.3]: https://github.com/termimus/termimus-ssh/compare/v0.10.2...v0.10.3
-[0.10.2]: https://github.com/termimus/termimus-ssh/compare/v0.10.1...v0.10.2
-[0.10.1]: https://github.com/termimus/termimus-ssh/compare/v0.10.0...v0.10.1
-[0.10.0]: https://github.com/termimus/termimus-ssh/compare/v0.9.0...v0.10.0
-[0.9.0]: https://github.com/termimus/termimus-ssh/compare/v0.8.0...v0.9.0
-[0.8.0]: https://github.com/termimus/termimus-ssh/compare/v0.7.0...v0.8.0
-[0.7.0]: https://github.com/termimus/termimus-ssh/compare/v0.6.2...v0.7.0
-[0.6.2]: https://github.com/termimus/termimus-ssh/compare/v0.6.1...v0.6.2
-[0.6.1]: https://github.com/termimus/termimus-ssh/compare/v0.6.0...v0.6.1
-[0.6.0]: https://github.com/termimus/termimus-ssh/compare/v0.5.1...v0.6.0
+[Unreleased]: https://github.com/irorikon/termimus-ssh/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/irorikon/termimus-ssh/compare/v0.10.3...v0.11.0
+[0.10.3]: https://github.com/irorikon/termimus-ssh/compare/v0.10.2...v0.10.3
+[0.10.2]: https://github.com/irorikon/termimus-ssh/compare/v0.10.1...v0.10.2
+[0.10.1]: https://github.com/irorikon/termimus-ssh/compare/v0.10.0...v0.10.1
+[0.10.0]: https://github.com/irorikon/termimus-ssh/compare/v0.9.0...v0.10.0
+[0.9.0]: https://github.com/irorikon/termimus-ssh/compare/v0.8.0...v0.9.0
+[0.8.0]: https://github.com/irorikon/termimus-ssh/compare/v0.7.0...v0.8.0
+[0.7.0]: https://github.com/irorikon/termimus-ssh/compare/v0.6.2...v0.7.0
+[0.6.2]: https://github.com/irorikon/termimus-ssh/compare/v0.6.1...v0.6.2
+[0.6.1]: https://github.com/irorikon/termimus-ssh/compare/v0.6.0...v0.6.1
+[0.6.0]: https://github.com/irorikon/termimus-ssh/compare/v0.5.1...v0.6.0
