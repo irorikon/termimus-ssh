@@ -1,5 +1,5 @@
 import { useShallow } from "zustand/react/shallow";
-import { Globe, Cpu, Shield, Layers, Server, ArrowUpCircle, CheckCircle2, RotateCw, ExternalLink } from "lucide-react";
+import { Globe, Cpu, Shield, Layers, Server, ArrowUpCircle, CheckCircle2, RotateCw, ExternalLink, AlertCircle } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useSettingsStore } from "../../stores/useSettingsStore";
 import { useUpdateStore } from "../../stores/useUpdateStore";
@@ -20,6 +20,8 @@ export function GeneralTab() {
     hasUpdate,
     releaseUrl,
     isChecking,
+    lastChecked,
+    error: checkError,
     checkForUpdates,
     canInstall,
     installPhase,
@@ -28,6 +30,21 @@ export function GeneralTab() {
     downloadUpdate,
     installUpdate,
   } = useUpdateStore(useShallow((s) => s));
+
+  // What the update card shows. Before the first check finishes, or after a
+  // failed one, it must not claim the app is up to date.
+  const checkState = isChecking
+    ? "checking"
+    : hasUpdate
+      ? "update"
+      : checkError
+        ? "failed"
+        : lastChecked
+          ? "uptodate"
+          : "unknown";
+  const checkedTime = lastChecked
+    ? new Date(lastChecked).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
+    : null;
 
   function confirmRestart() {
     const sessions = useSessionStore.getState().tabs.filter((tab) => tab.connected).length;
@@ -86,23 +103,31 @@ export function GeneralTab() {
           <div className="flex items-start sm:items-center gap-3.5">
             <div
               className={`flex h-11 w-11 items-center justify-center rounded-xl shrink-0 ${
-                hasUpdate
+                checkState === "update" || checkState === "checking"
                   ? "bg-[var(--primary)]/15 text-[var(--primary)] border border-[var(--primary)]/30"
                   : "bg-[var(--surface-container)] text-[var(--text-muted)]"
               }`}
             >
-              {hasUpdate ? (
+              {checkState === "checking" ? (
+                <RotateCw size={22} className="animate-spin text-[var(--primary)]" />
+              ) : checkState === "update" ? (
                 <ArrowUpCircle size={22} className="animate-bounce" />
-              ) : (
+              ) : checkState === "failed" ? (
+                <AlertCircle size={22} className="text-[var(--danger)]" />
+              ) : checkState === "uptodate" ? (
                 <CheckCircle2 size={22} className="text-[var(--success)]" />
+              ) : (
+                <RotateCw size={22} />
               )}
             </div>
             <div>
               <div className="flex items-center gap-2">
                 <h4 className="text-sm font-semibold text-[var(--text-primary)]">
-                  {hasUpdate
-                    ? t("settings.general.updateAvailable", { version: latestVersion })
-                    : t("settings.general.upToDate")}
+                  {checkState === "checking" && t("settings.general.checkingUpdates")}
+                  {checkState === "update" && t("settings.general.updateAvailable", { version: latestVersion })}
+                  {checkState === "uptodate" && t("settings.general.upToDate")}
+                  {checkState === "failed" && t("settings.general.checkFailedTitle")}
+                  {checkState === "unknown" && t("settings.general.notCheckedYet")}
                 </h4>
                 {hasUpdate && (
                   <span className="rounded bg-[var(--primary)]/15 px-2 py-0.5 text-[10px] font-mono font-semibold text-[var(--primary)] border border-[var(--primary)]/30 animate-pulse">
@@ -110,11 +135,30 @@ export function GeneralTab() {
                   </span>
                 )}
               </div>
-              <p className="text-xs text-[var(--text-muted)] mt-0.5">
-                {hasUpdate
-                  ? t("settings.general.updateVersionDetails", { latestVersion, currentVersion })
-                  : t("settings.general.latestVersionDetails", { currentVersion })}
+              <p
+                className={`text-xs mt-0.5 ${
+                  checkState === "failed" ? "text-[var(--danger)]" : "text-[var(--text-muted)]"
+                }`}
+                title={checkState === "failed" && checkError ? checkError : undefined}
+              >
+                {checkState === "checking" && t("settings.general.checkingUpdatesDesc")}
+                {checkState === "update" &&
+                  t("settings.general.updateVersionDetails", { latestVersion, currentVersion })}
+                {checkState === "uptodate" &&
+                  t("settings.general.latestVersionDetails", { currentVersion })}
+                {checkState === "failed" && t("settings.general.checkFailedDesc")}
+                {checkState === "unknown" && t("settings.general.notCheckedYetDesc")}
               </p>
+              {checkedTime && !isChecking && (
+                <p className="text-[11px] text-[var(--text-muted)] mt-1 font-mono">
+                  {t("settings.general.checkedAt", { time: checkedTime })}
+                </p>
+              )}
+              {checkState === "update" && checkError && (
+                <p className="text-xs mt-1 text-[var(--danger)]" title={checkError}>
+                  {t("settings.general.checkFailedDesc")}
+                </p>
+              )}
             </div>
           </div>
 

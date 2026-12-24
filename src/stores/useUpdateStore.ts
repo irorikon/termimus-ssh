@@ -24,6 +24,13 @@ interface UpdateState {
   installUpdate: () => Promise<void>;
 }
 
+const RELEASES_LATEST_API = "https://api.github.com/repos/irorikon/termimus-ssh/releases/latest";
+const RELEASES_TAGS_API = "https://api.github.com/repos/irorikon/termimus-ssh/tags";
+/** Fail a check that hangs instead of leaving the button stuck on "Checking...". */
+const CHECK_TIMEOUT_MS = 10_000;
+/** Keep "Checking..." on screen for at least this long, so a click always gets visible feedback even when the answer is instant. */
+const MIN_CHECKING_MS = 600;
+
 function parseSemver(v: string): number[] {
   return v.replace(/^v/, "").split(".").map((n) => parseInt(n, 10) || 0);
 }
@@ -83,18 +90,30 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
     if (isChecking) return get().hasUpdate;
 
     set({ isChecking: true, error: null });
+    const startedAt = now;
+
+    // Stops a hanging request (blocked network, no answer) and guarantees the
+    // "Checking..." state stays visible long enough to notice.
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), CHECK_TIMEOUT_MS);
+    const finish = async (patch: Partial<UpdateState>) => {
+      clearTimeout(timeout);
+      const remaining = MIN_CHECKING_MS - (Date.now() - startedAt);
+      if (remaining > 0) {
+        await new Promise((resolve) => setTimeout(resolve, remaining));
+      }
+      set({ ...patch, isChecking: false, lastChecked: Date.now() });
+    };
 
     try {
       let latestTag: string | null = null;
       let targetUrl = "https://github.com/irorikon/termimus-ssh/releases";
       let notes: string | null = null;
+      const headers = { Accept: "application/vnd.github.v3+json" };
 
       // 1. Try GitHub Releases API first
       try {
-        const releaseRes = await fetch(
-          "https://api.github.com/repos/irorikon/termimus-ssh/releases/latest",
-          { headers: { Accept: "application/vnd.github.v3+json" } }
-        );
+        const releaseRes = await fetch(RELEASES_LATEST_API, { headers, signal: controller.signal });
         if (releaseRes.ok) {
           const data = await releaseRes.json();
           if (data && data.tag_name) {
@@ -109,10 +128,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
 
       // 2. If no release found, fallback to GitHub Tags API
       if (!latestTag) {
-        const tagsRes = await fetch(
-          "https://api.github.com/repos/irorikon/termimus-ssh/tags",
-          { headers: { Accept: "application/vnd.github.v3+json" } }
-        );
+        const tagsRes = await fetch(RELEASES_TAGS_API, { headers, signal: controller.signal });
         if (tagsRes.ok) {
           const tags = await tagsRes.json();
           if (Array.isArray(tags) && tags.length > 0 && tags[0]?.name) {
@@ -122,11 +138,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
       }
 
       if (!latestTag) {
-        set({
-          isChecking: false,
-          lastChecked: now,
-          error: "Could not retrieve latest version information.",
-        });
+        await finish({ error: "Could not retrieve latest version information." });
         return false;
       }
 
@@ -134,24 +146,18 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
       const cleanCurrent = currentVersion.replace(/^v/, "");
       const hasUpdate = isNewerVersion(cleanLatest, cleanCurrent);
 
-      set({
+      await finish({
         latestVersion: cleanLatest,
         hasUpdate,
         releaseUrl: targetUrl,
         releaseNotes: notes,
-        isChecking: false,
-        lastChecked: now,
         error: null,
       });
 
       return hasUpdate;
     } catch (err) {
       console.warn("Update check failed:", err);
-      set({
-        isChecking: false,
-        lastChecked: now,
-        error: "Failed to connect to update server.",
-      });
+      await finish({ error: "Failed to connect to update server." });
       return false;
     }
   },

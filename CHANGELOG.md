@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Update check feedback** — in Settings → General, Check for Updates now shows
+  a "Checking…" animation until GitHub answers, then either the result or a
+  clear "Couldn't check for updates" message, along with the time of the last
+  check. A check that can't reach GitHub no longer looks like "You're on the
+  latest version", and a stalled request no longer leaves the button stuck.
+
 ## [0.11.0] - 2026-12-24
 
 ### Added
