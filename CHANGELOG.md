@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.3] - 2026-12-24
+
 ### Changed
 
 - **Highlight colors come from the terminal palette** — each kind of highlighted text now uses the same ANSI colour in every theme (errors red, warnings yellow, success green, info blue, debug magenta, IP addresses cyan, MAC addresses bright cyan, the shell prompt the theme's bold green) instead of a separately picked colour. Errors, IPs and prompts now match the colours the terminal itself prints, and a few themes no longer use an unrelated accent (the blue prompt in One Dark, the cyan prompt in Nord, the pink prompt in Dracula, for example).
@@ -30,39 +32,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.10.2] - 2026-12-24
 
-### Added
+- **Vault encryption switch** — Settings → Security & Vault can now turn vault encryption off, storing saved credentials unencrypted on this device and letting the app start without a master password; backups then need a passphrase, and turning it back on asks for a new master password and re-encrypts everything. On first launch or after resetting the vault, “Skip encryption” lets you start without a master password.
+- **Sync independent of vault encryption** — the sync snapshot is encrypted only with the End-to-End Encryption Password and re-encoded for each device's own vault mode, so devices with encryption on or off, different vaults, or changed master passwords sync in both directions again. Update every device sharing a relay first: older clients cannot read a snapshot pushed by this version.
+- **No more macOS Keychain prompts from sync** — the sync token and end-to-end encryption password moved to a sync-owned encrypted file under the app config directory, untouched by vault re-keying, encryption on/off, or reset. Re-enter saved sync credentials once after updating.
+- **Snippet workflow** — the Snippets page now asks where to run a snippet (one of the open terminals, a saved host that connects on demand, or a local terminal) instead of always using the focused tab, lists snippets as compact rows with hover actions and a right-click menu (Paste types the command for review instead of running it), and trims leading whitespace from saved commands.
+- **Version moved to Settings** — the app version is shown under Settings → General instead of the sidebar footer.
+- **Ko-fi support links removed** — the donation buttons in the sidebar and in Settings → General are gone.
 
-- **Vault encryption switch** — Settings → Security & Vault now has a Vault Encryption toggle. When it is on, the vault works as before: master password, unlock/lock, auto-lock, OS keyring and biometrics. When it is off, Termimus needs no vault password and stores saved credentials unencrypted on this device; lock/unlock, auto-lock, keyring and biometrics are disabled, and exporting a backup requires a passphrase. Turning it off decrypts existing credentials after a confirmation warning; turning it back on asks for a new master password and re-encrypts everything. On first launch and after resetting the vault, a muted “Skip encryption” option below Create Vault lets you start without a master password. Sync encryption stays independent of this switch.
-
-### Changed
-
-- **Sync snapshot format (update all devices)** — sync no longer depends on the local vault key: the snapshot is encrypted only with the End-to-End Encryption Password, and credentials are re-encoded for each device's own vault mode. Older clients cannot read a snapshot pushed by this version, so update every device that shares a relay before syncing; a new client can still read older snapshots when their vault matches.
-- **Version moved to Settings** — the app version is no longer shown in the sidebar footer; see it under Settings → General, where update checks also live.
-- **Compact snippet list** — the snippets panel now lists each snippet as a
-  compact row (title plus a one-line command preview), with Run and Paste
-  buttons that appear on hover and a right-click menu (Run, Edit, Run in All
-  Tabs, Paste, Copy, Delete). Paste types the command into the terminal
-  without running it, so you can review or edit it before pressing Enter.
-- **Pick where a snippet runs** — on the Snippets page, clicking Run now asks
-  for a target instead of always using the focused terminal: choose one of the
-  open terminal sessions, or a saved host to connect to and run on. When
-  nothing is open yet, picking a host connects first and then runs the command.
-  The terminal side panel keeps its direct behaviour: Run executes in the
-  current session, Run in All Tabs still broadcasts, and Paste still targets
-  the current terminal. The snippet editor and package picker now use the same
-  field styling as the other dialogs.
-
-### Removed
-
-- **Ko-fi support links** — the Ko-fi buttons in the sidebar and in Settings → General are gone, and the README no longer asks for donations.
-
-### Fixed
-
-- **Sync independent of vault encryption** — sync encryption is now fully separate from the local vault switch. The snapshot is assembled as plaintext in memory, encrypted with the End-to-End Encryption Password alone (Argon2id + AES-256-GCM), and pulled credentials are re-encoded for this device's own vault mode without changing the vault switch or pausing on vault-key differences. Devices with vault encryption on or off, independent vaults, and changed master passwords can sync in both directions again.
-- **No more macOS Keychain prompts from sync** — the sync auth token and end-to-end encryption password now live in a sync-owned encrypted file under the app config directory, independent of both the vault key and the OS keyring. Vault re-keying, encryption on/off, and reset no longer touch sync credentials; saved sync credentials from the old Keychain entry are not migrated and need to be entered once after updating. Touch ID unlock also reads the saved vault key once instead of twice, and a normal unlock no longer rewrites the keyring entry.
-- **Clean snippet commands on save** — saving a snippet now removes leading
-  whitespace (for example indentation picked up from a pasted block), and any
-  trailing spaces or tabs are reduced to a single space.
+[Full release notes](https://github.com/termimus/termimus-ssh/releases/tag/v0.10.2)
 
 ## [0.10.1] - 2026-12-23
 
@@ -212,7 +189,8 @@ details.
 - **0.1.0 / 0.1.1** (2026-09-23) — initial release: SSH terminal, SFTP,
   encrypted keychain, port forwarding, snippets, optional self-hosted sync.
 
-[Unreleased]: https://github.com/termimus/termimus-ssh/compare/v0.10.2...HEAD
+[Unreleased]: https://github.com/termimus/termimus-ssh/compare/v0.10.3...HEAD
+[0.10.3]: https://github.com/termimus/termimus-ssh/compare/v0.10.2...v0.10.3
 [0.10.2]: https://github.com/termimus/termimus-ssh/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/termimus/termimus-ssh/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/termimus/termimus-ssh/compare/v0.9.0...v0.10.0

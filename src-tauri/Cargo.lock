@@ -5934,7 +5934,7 @@ dependencies = [
 
 [[package]]
 name = "termimus"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "aes-gcm 0.10.3",
  "anyhow",
