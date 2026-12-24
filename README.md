@@ -10,9 +10,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/termimus/termimus-ssh/releases"><img src="https://img.shields.io/badge/release-v0.10.3-00d2b4.svg?style=flat&label=version" alt="Version v0.10.3" /></a>
-  <a href="https://github.com/termimus/termimus-ssh/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" /></a>
-  <a href="https://github.com/termimus/termimus-ssh/pkgs/container/termimus-sync"><img src="https://img.shields.io/badge/docker-ghcr.io-blue?logo=docker" alt="Docker Image" /></a>
+  <a href="https://github.com/irorikon/termimus-ssh/releases"><img src="https://img.shields.io/badge/release-v0.10.3-00d2b4.svg?style=flat&label=version" alt="Version v0.10.3" /></a>
+  <a href="https://github.com/irorikon/termimus-ssh/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" /></a>
+  <a href="https://github.com/irorikon/termimus-ssh/pkgs/container/termimus-sync"><img src="https://img.shields.io/badge/docker-ghcr.io-blue?logo=docker" alt="Docker Image" /></a>
   <img src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-brightgreen" alt="Platforms" />
   <img src="https://img.shields.io/badge/encryption-AES--256--GCM-teal" alt="AES-256-GCM" />
   <img src="https://img.shields.io/badge/kdf-Argon2id-purple" alt="Argon2id" />
@@ -35,11 +35,11 @@ Unlike SaaS alternatives that force cloud account registration, Termimus is **Lo
 
 ## 📥 Download
 
-Prebuilt installers for every release are published automatically to the **[GitHub Releases](https://github.com/termimus/termimus-ssh/releases/latest)** page — no build tools required.
+Prebuilt installers for every release are published automatically to the **[GitHub Releases](https://github.com/irorikon/termimus-ssh/releases/latest)** page — no build tools required.
 
 | Platform | Installer | Notes |
 |---|---|---|
-| 🐧 Linux | `.deb` / `.AppImage` | Debian/Ubuntu package or portable AppImage (any distro) |
+| 🐧 Linux | `.deb` / `.rpm` / `.AppImage` | Debian/Ubuntu package, Fedora/openSUSE package, or portable AppImage. Needs glibc 2.35+ (Ubuntu 22.04, Debian 12 or later). `.rpm` and ARM64 builds start with the first release after v0.10.3 |
 | 🍎 macOS | `.dmg` | Universal binary — runs natively on both Intel and Apple Silicon |
 | 🪟 Windows | `.msi` / `.exe` | MSI installer or NSIS setup executable |
 
@@ -52,6 +52,26 @@ Prebuilt installers for every release are published automatically to the **[GitH
 > Always run the app from Applications rather than the mounted `.dmg`, otherwise macOS asks for Keychain access on every launch.
 >
 > Sync auth tokens and end-to-end encryption passwords are stored in a sync-owned encrypted file under the app config directory, not the Keychain and not under the vault key. The Keychain is only accessed if you enable **Store master key in OS Keyring** or biometric unlock in Settings → Security & Vault.
+
+### Install with a script
+
+The script picks the right installer for your system and checks its SHA-256 digest before installing. Run it again to update.
+
+**Linux and macOS**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/irorikon/termimus-ssh/main/install/install.sh | sh
+```
+
+> On macOS the script needs the signed `_universal.app.tar.gz` build; until the signing key is configured for this fork, download the `.dmg` from Releases instead.
+
+**Windows** (PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/irorikon/termimus-ssh/main/install/install.ps1 | iex
+```
+
+To remove Termimus and keep your saved data, use `| sh -s -- --uninstall`, or set `$env:TERMIMUS_UNINSTALL = '1'` before the Windows command. `| sh -s -- --help` lists the other options.
 
 > Prefer to build from source, or want to contribute? See [Getting Started](#-getting-started) below.
 
@@ -84,6 +104,13 @@ Prebuilt installers for every release are published automatically to the **[GitH
 - **Instant Public Key Derivation**: Automatically derive OpenSSH public key lines (`ssh-ed25519`, `ssh-rsa`, `ecdsa`) and SHA256 fingerprints from imported private keys to paste into remote `authorized_keys`.
 - **Private Key Reveal & Copy**: Securely inspect or copy decrypted private keys on demand when the vault is unlocked, protected with privacy blur.
 - **Password Identities**: Store reusable username & password combinations to assign across multiple hosts without re-typing.
+- **FIDO2 SSH keys (Linux)**: Use an existing OpenSSH `ecdsa-sk` or `ed25519-sk` identity on a USB security key such as a YubiKey.
+
+In **Keychain → Add Key**, import the OpenSSH handle file (for example `id_ed25519_sk`, **not** `id_ed25519_sk.pub`). Enter its file passphrase if it is encrypted. Assign the Keychain item to your host and connect with the key plugged in. Touch it when it blinks; if asked for a security-key PIN, enter the PIN for the token, not the server password.
+
+Security keys need the system `libfido2` library. The Debian package installs it (`libfido2-1`) when you install with APT. The AppImage does not include it: install it from your distribution (`libfido2-1` on Debian/Ubuntu, `libfido2` on Fedora and Arch). If the key isn't detected, check that your distribution's FIDO2 udev rules grant your signed-in desktop user access to it. Do not run Termimus as root. For ambiguous PIN-protected credentials, unplug other security keys before retrying.
+
+The vault stores the OpenSSH handle, never the token's private key or PIN. SSH user certificates, SSH agent forwarding, PIV/PKCS#11 and token enrollment are not part of this feature.
 
 ### 🌐 Port Forwarding & SSH Tunnels
 - **Multi-Type Tunnels**: Support for Local (`-L`), Remote (`-R`), and Dynamic SOCKS5 (`-D`) port forwarding, with tunnels auto-stopping and reporting when the SSH connection drops.
@@ -148,7 +175,7 @@ Prebuilt installers for every release are published automatically to the **[GitH
 
 | Component | Version | Package |
 |---|---|---|
-| Desktop Client (Tauri + Rust + React) | `v0.10.3` | [Releases](https://github.com/termimus/termimus-ssh/releases) |
+| Desktop Client (Tauri + Rust + React) | `v0.10.3` | [Releases](https://github.com/irorikon/termimus-ssh/releases) |
 | Self-Hosted Sync Server (Go) | `v0.10.3` | [`ghcr.io/termimus/termimus-sync`](https://github.com/termimus/termimus-sync) |
 
 ---
@@ -170,7 +197,7 @@ Prebuilt installers for every release are published automatically to the **[GitH
 #### Start Desktop App
 ```bash
 # Clone the repository
-git clone https://github.com/termimus/termimus-ssh.git
+git clone https://github.com/irorikon/termimus-ssh.git
 cd termimus-ssh
 
 # Install frontend dependencies

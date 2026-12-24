@@ -2,6 +2,9 @@ pub mod ai;
 pub mod biometric;
 pub mod commands;
 pub mod db;
+#[cfg(target_os = "linux")]
+mod fido;
+pub mod fonts;
 pub mod hostimport;
 pub mod pty;
 pub mod serial;
@@ -10,6 +13,7 @@ pub mod ssh;
 pub mod sshkey;
 pub mod sync_secrets;
 pub mod tunnel;
+mod update;
 pub mod vault;
 
 use commands::AppState;
@@ -45,7 +49,9 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(state)
+        .manage(update::PendingUpdate::default())
         .invoke_handler(tauri::generate_handler![
             commands::vault_status,
             commands::vault_setup,
@@ -109,6 +115,7 @@ pub fn run() {
             commands::sftp_stat_many,
             commands::local_home_dir,
             commands::local_drives,
+            commands::list_monospace_fonts,
             commands::local_list,
             commands::local_mkdir,
             commands::local_delete,
@@ -149,32 +156,27 @@ pub fn run() {
             commands::ai_provider_set_active,
             commands::ai_provider_delete,
             commands::ai_provider_test,
-            commands::ai_ollama_list_models,
+            commands::ai_provider_list_models,
             commands::ai_generate_terminal_command,
             commands::ai_explain_terminal_error,
             commands::ai_detect_environment,
             commands::ai_cancel,
             commands::ai_classify_command,
+            update::update_supported,
+            update::update_download,
+            update::update_install,
         ])
         .build(tauri::generate_context!())
         .expect("error while building termimus application")
         .run(|app_handle, event| {
             // Best-effort graceful shutdown: send a proper SSH disconnect for
-            // every live session before the process exits. Bounded by a timeout
-            // so quitting never hangs on dead sockets.
+            // every live session before the process exits.
             if let tauri::RunEvent::ExitRequested { .. } = event {
                 let state = app_handle.state::<AppState>();
-                let ssh = state.ssh.clone();
                 // Serial ports are plain file descriptors: release them so the
                 // device isn't left open (and the reader threads exit).
                 state.serial.close_all();
-                tauri::async_runtime::block_on(async move {
-                    let _ = tokio::time::timeout(
-                        std::time::Duration::from_secs(2),
-                        ssh.disconnect_all(),
-                    )
-                    .await;
-                });
+                update::disconnect_sessions(app_handle);
             }
         });
 }

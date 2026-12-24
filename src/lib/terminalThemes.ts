@@ -25,7 +25,7 @@ export interface TerminalTheme {
   semantic: TerminalSemanticColors;
   /**
    * Recommended font pairing for this theme. `familyLabel` must match one of
-   * TERMINAL_FONT_LABELS in the theme store. Shown as a one-click suggestion
+   * TERMINAL_FONT_LABELS in terminalFonts.ts. Shown as a one-click suggestion
    * in Settings — never applied automatically.
    */
   suggestedFont?: {
@@ -297,6 +297,35 @@ export const TERMINAL_THEMES: TerminalTheme[] = [
     semanticOverrides: { command: "#859900" },
   }),
   defineTheme({
+    id: "ghostty",
+    label: "Ghostty",
+    description: "Default colors of the Ghostty terminal",
+    xterm: {
+      background: "#282c34",
+      foreground: "#ffffff",
+      cursor: "#ffffff",
+      cursorAccent: "#282c34",
+      // Ghostty inverts selected text; a tint keeps its colors readable.
+      selectionBackground: "#ffffff40",
+      black: "#1d1f21",
+      red: "#cc6666",
+      green: "#b5bd68",
+      yellow: "#f0c674",
+      blue: "#81a2be",
+      magenta: "#b294bb",
+      cyan: "#8abeb7",
+      white: "#c5c8c6",
+      brightBlack: "#666666",
+      brightRed: "#d54e53",
+      brightGreen: "#b9ca4a",
+      brightYellow: "#e7c547",
+      brightBlue: "#7aa6da",
+      brightMagenta: "#c397d8",
+      brightCyan: "#70c0b1",
+      brightWhite: "#eaeaea",
+    },
+  }),
+  defineTheme({
     id: "light",
     label: "Paper Light",
     description: "Light theme for bright rooms",
@@ -336,6 +365,7 @@ export interface TerminalAppearance {
   fontFamily: string;
   fontSize: number;
   lineHeight: number;
+  fontWeight: 300 | 400 | 500;
   cursorStyle: "bar" | "block" | "underline";
   cursorBlink: boolean;
 }
@@ -353,6 +383,7 @@ export function applyTerminalAppearance(
   term.options.fontFamily = font.fontFamily;
   term.options.fontSize = font.fontSize;
   term.options.lineHeight = font.lineHeight;
+  term.options.fontWeight = font.fontWeight;
   term.options.cursorStyle = font.cursorStyle;
   term.options.cursorBlink = font.cursorBlink;
   // xterm's canvas renderer caches rasterized glyphs in a texture atlas keyed

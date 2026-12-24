@@ -9,6 +9,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **FIDO2 security keys on Linux** — log in with an existing OpenSSH
+  `ed25519-sk` or `ecdsa-sk` key on a hardware token such as a YubiKey.
+  Import the key handle in Keychain and assign it to a host; Termimus asks
+  you to touch the key, and for its PIN when the key requires one. The PIN is
+  never saved. AppImage users need the system `libfido2` package.
+  (#70, part of #64)
+
+- **Terminal font weight** — choose Light, Regular or Medium for terminal text
+  in Settings → Terminal & Theme, for example when text looks too thick. (#113)
+
+- **Model list for AI providers** — the Model Identifier field now has a list
+  of the models your provider offers, for OpenAI-compatible services, Anthropic
+  and Ollama. Type to filter it, or enter any other model name. (#112)
+
+- **Ghostty theme** — a new terminal color theme with the default colors of the
+  Ghostty terminal, in Settings → Terminal & Theme. (#111)
+
+- **Installed fonts in the terminal** — Settings → Terminal & Theme → Font
+  Family now also lists the monospaced fonts installed on your computer, such
+  as Nerd Font versions of Source Code Pro or Hack, with a search box. (#109)
+
+- **Terminal animations** — two optional effects in Settings → Terminal &
+  Theme, both off by default: the cursor stretches to its new position when
+  it jumps, and a light sweeps across the selected text when you copy it. They
+  stay off when your system asks for reduced motion. (#110)
+
+- **One-command install** — install or update Termimus on Linux and Windows by
+  pasting one command from the README. It picks the right installer for your
+  system and verifies the download first. (#117)
+
+- **RPM packages and Linux ARM64** — releases now include an `.rpm` for Fedora
+  and openSUSE, and every Linux format is also built for 64-bit ARM. (#117)
+
+### Changed
+
+- **AI Copilot look** — AI providers now show the logo of their service or model,
+  such as OpenAI, Claude, DeepSeek or Ollama, in Settings and the Copilot panel.
+  AI Copilot has its own icon. (#119)
+- **Known Hosts in the sidebar** — the trusted host keys list moved from Settings
+  to its own Known Hosts page in the sidebar, with a search box. (#116)
+
+### Fixed
+
+- **Ctrl shortcuts on non-Latin keyboard layouts** — Ctrl+C, Ctrl+D and other
+  Ctrl+letter keys now work in the terminal when a layout such as Russian is
+  active. Copy, paste, search, select all and clear work there too, and Ctrl+K
+  opens Quick Connect. (#114)
+
+- **Terminal font size unit** — Settings showed the font size in points (pt),
+  but the terminal has always used pixels. It now says px; the size of your
+  text does not change. (#111)
+
 ## [0.10.3] - 2026-12-24
 
 ### Changed

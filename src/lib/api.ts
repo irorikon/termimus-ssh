@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 
 export interface Host {
   id: string;
@@ -131,13 +131,14 @@ export interface SyncTestResult {
   error?: string;
 }
 
-/** Keyboard-interactive questions from the server (e.g. PAM password + 2FA code). */
+/** Keyboard-interactive questions from the server or a local security-key request. */
 export interface AuthPromptRequest {
   request_id: string;
   target: string;
   name: string;
   instructions: string;
   prompts: { prompt: string; echo: boolean }[];
+  security_key?: "pin" | "touch";
 }
 
 /** Payload of `ssh-host-key-changed`: a server presented a different key than the trusted one. */
@@ -506,6 +507,8 @@ export const api = {
   getLocalHomeDir: () => invoke<string>("local_home_dir"),
   /** Drive roots such as "D:\\"; empty on Linux and macOS */
   listLocalDrives: () => invoke<string[]>("local_drives"),
+  /** Installed monospaced font families, sorted */
+  listMonospaceFonts: () => invoke<string[]>("list_monospace_fonts"),
   listLocal: (path?: string) => invoke<FileEntry[]>("local_list", { path: path ?? null }),
   mkdirLocal: (path: string) => invoke<void>("local_mkdir", { path }),
   deleteLocal: (path: string, isDir: boolean) =>
@@ -629,8 +632,8 @@ export const api = {
   deleteAiProvider: (id: string) => invoke<void>("ai_provider_delete", { id }),
   testAiProvider: (id?: string, tempInput?: AiProviderInput) =>
     invoke<string>("ai_provider_test", { id: id ?? null, tempInput: tempInput ?? null }),
-  listOllamaModels: (baseUrl: string) =>
-    invoke<string[]>("ai_ollama_list_models", { baseUrl }),
+  listAiModels: (id: string | undefined, input: AiProviderInput) =>
+    invoke<string[]>("ai_provider_list_models", { id: id ?? null, input }),
   generateTerminalCommand: (request: TerminalAiRequest) =>
     invoke<AiCommandResult>("ai_generate_terminal_command", { request }),
   explainTerminalError: (request: TerminalAiRequest) =>
@@ -640,4 +643,12 @@ export const api = {
   cancelAi: (requestId: string) => invoke<boolean>("ai_cancel", { requestId }),
   classifyAiCommand: (command: string) =>
     invoke<{ risk: AiRiskLevel; reasons: string[] }>("ai_classify_command", { command }),
+
+  // In-app updates
+  updateSupported: () => invoke<boolean>("update_supported"),
+  /** Downloads and verifies the latest release; resolves to its version. */
+  updateDownload: (onProgress: (progress: { downloaded: number; total: number | null }) => void) =>
+    invoke<string>("update_download", { onProgress: new Channel(onProgress) }),
+  /** Installs the download and restarts. False when the password prompt was dismissed. */
+  updateInstall: () => invoke<boolean>("update_install"),
 };

@@ -99,15 +99,22 @@ Two GitHub Actions workflows run automatically and in parallel:
 
 ### A. Desktop App Build (`.github/workflows/release.yml`)
 
-Three virtual machines run simultaneously using `tauri-apps/tauri-action@v1` (Node.js 22):
+Three virtual machines run simultaneously using `tauri-apps/tauri-action@v1` (Node.js 22) on this fork. The `macos-latest` row is present but commented out in the workflow; macOS `.dmg` builds are produced locally (ad-hoc signed):
 
 | Runner | Tauri Args | Output Artifacts |
 |---|---|---|
-| `ubuntu-22.04` | `--bundles deb,appimage` | `.deb` (Debian/Ubuntu) · `.AppImage` (portable, all distros) |
-| `macos-latest` | `--target universal-apple-darwin` | `.dmg` — Universal binary (Intel `x86_64` + Apple Silicon `arm64`) |
+| `ubuntu-22.04` | `--bundles deb,rpm,appimage` | x64 `.deb` (Debian/Ubuntu) · `.rpm` (Fedora/openSUSE) · `.AppImage` (portable, most distros) |
+| `ubuntu-22.04-arm` | `--bundles deb,rpm,appimage` | The same three formats for ARM64 |
+| `macos-latest` *(commented out)* | `--target universal-apple-darwin` | `.dmg` — Universal binary (Intel `x86_64` + Apple Silicon `arm64`) |
 | `windows-latest` | `--bundles msi,nsis` | `.msi` (Windows Installer) · `.exe` (NSIS setup executable) |
 
 > ⏳ Estimated build time: **12–20 minutes** (native Rust compilation on each platform).
+
+**In-app updates (not enabled yet on this fork).** The in-app updater was merged from upstream and reads `latest.json` from `https://github.com/irorikon/termimus-ssh/releases/latest/download/latest.json`. It only works once this fork has its own signing key: generate one with `bunx tauri signer generate`, put the public key in `plugins.updater.pubkey` of `src-tauri/tauri.conf.json` (the committed key is still upstream's), add the private key and its password as the repository secrets `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, and add `--config src-tauri/tauri.release.conf.json` to the `args` of every matrix row. Until then the workflow builds without `.sig` files and `latest.json`; the Update button reports an error instead of installing.
+
+- Once enabled, the signing key lives in the repository secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; its public half is `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`.
+- **Keep a backup of the key and its password outside GitHub.** Installed apps only accept updates signed with it: if it is lost, every user has to install the next release by hand.
+- Local builds are not signed and need no key. Signing is turned on by `src-tauri/tauri.release.conf.json`, which only the workflow uses.
 
 ### B. Docker Image Build (`.github/workflows/docker.yml`)
 Builds a multi-architecture container (`linux/amd64` + `linux/arm64`) for the Go sync server and publishes to GitHub Container Registry:
@@ -129,17 +136,17 @@ Because `releaseDraft: true` is set in the workflow, all installer files are att
 
 ### Steps to Publish
 
-1. Open the **Actions** tab and wait for the **"Build and Release Desktop App"** workflow to show a green ✅ across all three platforms:
-   `https://github.com/termimus/termimus-ssh/actions`
+1. Open the **Actions** tab and wait for the **"Build and Release Desktop App"** workflow to show a green ✅ across all jobs:
+   `https://github.com/irorikon/termimus-ssh/actions`
 
 2. Open the **Releases** tab:
-   `https://github.com/termimus/termimus-ssh/releases`
+   `https://github.com/irorikon/termimus-ssh/releases`
 
-3. You will see a **Draft** release titled `Termimus vX.Y.Z` with all installer files already attached (`.deb`, `.AppImage`, `.dmg`, `.msi`, `.exe`).
+3. You will see a **Draft** release titled `Termimus vX.Y.Z` with all installer files already attached (`.deb`, `.rpm`, `.AppImage`, `.dmg`, `.app.tar.gz`, `.msi`, `.exe`).
 
 4. Click **Edit** (pencil icon) on the draft:
    - Fill in or adjust the release notes.
-   - **Do not delete the attached installer files.**
+   - **Do not delete or rename the attached installer files.** `install/install.sh` and `install/install.ps1` find them by name (macOS uses the `.app.tar.gz`).
 
 5. Click the green **Publish release** button.
 
@@ -162,7 +169,7 @@ When editing and publishing the draft release on GitHub, use this format:
 
 | Platform | File | Notes |
 |---|---|---|
-| Linux | `.deb` / `.AppImage` | Attach below |
+| Linux | `.deb` / `.rpm` / `.AppImage` | x64 and ARM64, attached below |
 | macOS | `.dmg` | Universal binary (Intel + Apple Silicon) |
 | Windows | `.msi` / `.exe` | Attach below |
 

@@ -45,6 +45,14 @@
     "macOS": {
       "signingIdentity": "-"
     },
+    "linux": {
+      "deb": {
+        "depends": ["libfido2-1"]
+      },
+      "rpm": {
+        "depends": ["libfido2.so.1()(64bit)"]
+      }
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -52,5 +60,14 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDMwODYzMTFGMjc2MDM1MUMKUldRY05XQW5IekdHTU1sUjhMVkxYbzJnOVJaUWNyZDBnR0t2L3F4azdjdmtTeTlEN2hDWkd5NmgK",
+      "requireSignedVersion": true,
+      "endpoints": [
+        "https://github.com/irorikon/termimus-ssh/releases/latest/download/latest.json"
+      ]
+    }
   }
 }

@@ -47,6 +47,7 @@ export function TerminalPreview({
         fontFamily: font?.fontFamily || "'JetBrains Mono', 'Symbols Nerd Font Mono', 'Symbols Nerd Font', 'Fira Code', monospace",
         fontSize: font?.fontSize ? `${Math.min(font.fontSize, 13)}px` : "12px",
         lineHeight: font?.lineHeight || 1.35,
+        fontWeight: font?.fontWeight,
       }}
     >
       <div className="flex items-center justify-between border-b border-white/10 px-3 py-2 opacity-75 font-sans">
@@ -60,7 +61,7 @@ export function TerminalPreview({
         </div>
         {font && (
           <span className="text-[10px] font-mono text-[var(--text-muted)] opacity-80">
-            {font.fontSize.toFixed(1)}pt · lh {font.lineHeight.toFixed(2)}
+            {font.fontSize.toFixed(1)}px · lh {font.lineHeight.toFixed(2)}
           </span>
         )}
       </div>

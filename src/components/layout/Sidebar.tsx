@@ -5,6 +5,7 @@ import {
   Braces,
   Waypoints,
   KeyRound,
+  ShieldCheck,
   Settings,
   CloudCheck,
 } from "lucide-react";
@@ -14,10 +15,11 @@ import { useHostStore } from "../../stores/useHostStore";
 import { useSnippetStore } from "../../stores/useSnippetStore";
 import { useTunnelStore } from "../../stores/useTunnelStore";
 import { useKeychainStore } from "../../stores/useKeychainStore";
+import { useKnownHostsStore } from "../../stores/useKnownHostsStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 import { useUpdateStore } from "../../stores/useUpdateStore";
 
-export type ActiveTab = "hosts" | "workspaces" | "terminal" | "sftp" | "keychain" | "tunnels" | "snippets" | "settings";
+export type ActiveTab = "hosts" | "workspaces" | "terminal" | "sftp" | "keychain" | "tunnels" | "snippets" | "known_hosts" | "settings";
 
 interface SidebarProps {
   activeNav: ActiveTab;
@@ -38,6 +40,7 @@ export function Sidebar({ activeNav, onNavChange }: SidebarProps) {
   const { snippets } = useSnippetStore();
   const hasActiveTunnels = useTunnelStore((s) => s.activeRuleIds.size > 0);
   const keychainCount = useKeychainStore((s) => s.items.length);
+  const knownHostCount = useKnownHostsStore((s) => s.knownHosts.length);
   const presetCount = useWorkspaceStore((s) => s.presets.length);
   const hasUpdate = useUpdateStore((s) => s.hasUpdate);
 
@@ -54,6 +57,7 @@ export function Sidebar({ activeNav, onNavChange }: SidebarProps) {
     { icon: FolderOpen, label: t("nav.sftp"), id: "sftp" },
     { icon: Braces, label: t("nav.snippets"), id: "snippets", badge: snippets.length || undefined },
     { icon: Waypoints, label: t("nav.tunnels"), id: "tunnels", badgeDot: hasActiveTunnels },
+    { icon: ShieldCheck, label: t("nav.knownHosts"), id: "known_hosts", badge: knownHostCount || undefined },
   ];
 
   return (
