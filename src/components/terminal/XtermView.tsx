@@ -1022,7 +1022,10 @@ export function XtermView({ sessionId, hostId, visible, isFocused = true }: Xter
       if (entry.element.parentElement !== containerRef.current) {
         containerRef.current.appendChild(entry.element);
       }
-      entry.element.style.backgroundColor = themeBg;
+      // The terminal lives in the pool, so the theme, font or highlight
+      // settings may have changed while this view was unmounted: re-apply
+      // them instead of showing stale colors.
+      applyAppearanceToEntry(entry, sessionId);
     } else {
       // Create new terminal instance (theme/font come from the store,
       // falling back to the classic Terminal Obsidian defaults).

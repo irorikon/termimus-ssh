@@ -146,6 +146,7 @@ export const settingsEn = {
       success: "Success",
       info: "Info",
       debug: "Debug",
+      prompt: "Shell prompt",
     },
     recommendedFont: "Recommended font pairing",
     applyPairing: "Apply pairing",

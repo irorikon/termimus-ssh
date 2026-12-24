@@ -101,6 +101,13 @@ const cases: Array<[string, Array<[string, string]>]> = [
     ],
   ],
   ["errorless terror okay", []],
+  // Shell prompts: colored in the `command` color, like the Settings preview.
+  ["root@iZj6c2j0owcaj0x5wqr14uZ:~# salt-key -L", [["root@iZj6c2j0owcaj0x5wqr14uZ", "prompt"]]],
+  ["root@10.0.0.1:~# uptime", [["root@10.0.0.1", "prompt"]]],
+  ["deploy@prod-web-01:~/app$ ", [["deploy@prod-web-01", "prompt"]]],
+  // Mid-line `user@host` (emails, log lines) is not a prompt.
+  ["mail from root@host bounced", []],
+  ["ssh user@192.168.1.10 -p 2200", [["192.168.1.10", "ipv4"]]],
 ];
 
 for (const [line, expected] of cases) {
@@ -120,6 +127,7 @@ test("common profile ids and priorities", () => {
     "common/success": 30,
     "common/info": 20,
     "common/debug": 10,
+    "common/prompt": 65,
   });
 });
 

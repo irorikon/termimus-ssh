@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Highlight colors come from the terminal palette** — each kind of highlighted text now uses the same ANSI colour in every theme (errors red, warnings yellow, success green, info blue, debug magenta, IP addresses cyan, MAC addresses bright cyan, the shell prompt the theme's bold green) instead of a separately picked colour. Errors, IPs and prompts now match the colours the terminal itself prints, and a few themes no longer use an unrelated accent (the blue prompt in One Dark, the cyan prompt in Nord, the pink prompt in Dracula, for example).
+- **Settings preview uses the real highlighting rules** — the theme preview now colours its sample lines with the same rules, on/off switch and per-rule toggles as the live terminal, including IPv6 and MAC addresses and the shell prompt, instead of a fixed hand-coloured sample that could not stay in sync with the terminal.
+
+### Fixed
+
+- **Theme colors on the shell prompt** — the `user@host` prompt in a live terminal now takes the theme color for commands, so it looks the same as in the Settings preview. Previously the preview colored the prompt but the terminal left it in the default text color.
+- **Theme changes reach remounted terminals** — a terminal that was rebuilt while it sat in the background (for example after moving its tab to another pane while you were in Settings) now picks up the current theme, font and highlight colors when it comes back instead of showing the old ones.
+
 ## [0.10.2] - 2026-12-24
 
 ### Added

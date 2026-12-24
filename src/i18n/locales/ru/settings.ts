@@ -146,6 +146,7 @@ export const settingsRu = {
       success: "Успех",
       info: "Информация",
       debug: "Отладка",
+      prompt: "Приглашение оболочки",
     },
     recommendedFont: "Рекомендуемый шрифт для темы",
     applyPairing: "Применить шрифт",

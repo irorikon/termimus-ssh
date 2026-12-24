@@ -17,7 +17,11 @@ export interface TerminalTheme {
   description: string;
   /** Full xterm theme (16 ANSI + chrome colors). */
   xterm: ITheme;
-  /** Semantic colors used for keyword highlighting + settings preview. */
+  /**
+   * Keyword-highlighting colours. Always taken from this theme's own ANSI
+   * palette (see `defineTheme`), never picked separately, so highlighted
+   * text is drawn in a colour the terminal itself uses.
+   */
   semantic: TerminalSemanticColors;
   /**
    * Recommended font pairing for this theme. `familyLabel` must match one of
@@ -31,7 +35,56 @@ export interface TerminalTheme {
   };
 }
 
-const OBSIDIAN: TerminalTheme = {
+type SemanticSlot =
+  | "red"
+  | "yellow"
+  | "green"
+  | "blue"
+  | "magenta"
+  | "cyan"
+  | "brightCyan"
+  | "brightGreen";
+
+/**
+ * ANSI palette slot each semantic token is drawn with. One mapping for every
+ * theme, so a role always means the same terminal colour: an error is the
+ * theme's red, an IP address its cyan, the shell prompt its bold green (what
+ * `\e[01;32m` prompts render as), and so on.
+ */
+const SEMANTIC_SLOTS: Record<keyof TerminalSemanticColors, SemanticSlot> = {
+  error: "red",
+  warning: "yellow",
+  success: "green",
+  info: "blue",
+  debug: "magenta",
+  ip: "cyan",
+  mac: "brightCyan",
+  command: "brightGreen",
+};
+
+/** Theme input: `semantic` is derived from `xterm`, never written by hand. */
+type ThemeDefinition = Omit<TerminalTheme, "semantic" | "xterm"> & {
+  xterm: ITheme & Record<SemanticSlot, string>;
+  /** Palette slots unusable for a role in this theme (see Solarized). */
+  semanticOverrides?: Partial<TerminalSemanticColors>;
+};
+
+function defineTheme(def: ThemeDefinition): TerminalTheme {
+  const semantic = {} as TerminalSemanticColors;
+  for (const token of Object.keys(SEMANTIC_SLOTS) as Array<keyof TerminalSemanticColors>) {
+    semantic[token] = def.semanticOverrides?.[token] ?? def.xterm[SEMANTIC_SLOTS[token]];
+  }
+  return {
+    id: def.id,
+    label: def.label,
+    description: def.description,
+    xterm: def.xterm,
+    semantic,
+    ...(def.suggestedFont ? { suggestedFont: def.suggestedFont } : {}),
+  };
+}
+
+const OBSIDIAN: TerminalTheme = defineTheme({
   id: "obsidian",
   label: "Terminal Obsidian",
   description: "Default Termimus theme",
@@ -58,21 +111,11 @@ const OBSIDIAN: TerminalTheme = {
     brightCyan: "#56d4dd",
     brightWhite: "#f0f6fc",
   },
-  semantic: {
-    error: "#f85149",
-    warning: "#e3b341",
-    success: "#3fb950",
-    info: "#38bdf8",
-    debug: "#cbacff",
-    ip: "#2adec0",
-    mac: "#56d4dd",
-    command: "#00d2b4",
-  },
-};
+});
 
 export const TERMINAL_THEMES: TerminalTheme[] = [
   OBSIDIAN,
-  {
+  defineTheme({
     id: "termius-green",
     label: "Termius Green",
     description: "Termius-style dark with green phosphor text",
@@ -99,23 +142,13 @@ export const TERMINAL_THEMES: TerminalTheme[] = [
       brightCyan: "#5eead4",
       brightWhite: "#e6f7ec",
     },
-    semantic: {
-      error: "#ff6b6b",
-      warning: "#e5c07b",
-      success: "#5eeaa0",
-      info: "#7dd3fc",
-      debug: "#c4b5fd",
-      ip: "#5eead4",
-      mac: "#5eead4",
-      command: "#7dffa9",
-    },
     suggestedFont: {
       familyLabel: "JetBrains Mono",
       size: 13.5,
       lineHeight: 1.4,
     },
-  },
-  {
+  }),
+  defineTheme({
     id: "everforest",
     label: "Everforest",
     description: "Warm, low-contrast, easy on the eyes",
@@ -142,23 +175,13 @@ export const TERMINAL_THEMES: TerminalTheme[] = [
       brightCyan: "#83c092",
       brightWhite: "#ede5d0",
     },
-    semantic: {
-      error: "#e67e80",
-      warning: "#dbbc7f",
-      success: "#a7c080",
-      info: "#7fbbb3",
-      debug: "#d699b6",
-      ip: "#83c092",
-      mac: "#83c092",
-      command: "#a7c080",
-    },
     suggestedFont: {
       familyLabel: "JetBrains Mono",
       size: 14,
       lineHeight: 1.45,
     },
-  },
-  {
+  }),
+  defineTheme({
     id: "one-dark",
     label: "One Dark",
     description: "Atom-inspired neutral dark",
@@ -185,18 +208,8 @@ export const TERMINAL_THEMES: TerminalTheme[] = [
       brightCyan: "#56b6c2",
       brightWhite: "#ffffff",
     },
-    semantic: {
-      error: "#e06c75",
-      warning: "#e5c07b",
-      success: "#98c379",
-      info: "#61afef",
-      debug: "#c678dd",
-      ip: "#56b6c2",
-      mac: "#56b6c2",
-      command: "#61afef",
-    },
-  },
-  {
+  }),
+  defineTheme({
     id: "dracula",
     label: "Dracula",
     description: "High-contrast purple dark",
@@ -223,18 +236,8 @@ export const TERMINAL_THEMES: TerminalTheme[] = [
       brightCyan: "#a4ffff",
       brightWhite: "#ffffff",
     },
-    semantic: {
-      error: "#ff5555",
-      warning: "#f1fa8c",
-      success: "#50fa7b",
-      info: "#8be9fd",
-      debug: "#bd93f9",
-      ip: "#8be9fd",
-      mac: "#8be9fd",
-      command: "#ff79c6",
-    },
-  },
-  {
+  }),
+  defineTheme({
     id: "nord",
     label: "Nord",
     description: "Cool low-contrast arctic",
@@ -261,18 +264,8 @@ export const TERMINAL_THEMES: TerminalTheme[] = [
       brightCyan: "#8fbcbb",
       brightWhite: "#eceff4",
     },
-    semantic: {
-      error: "#bf616a",
-      warning: "#ebcb8b",
-      success: "#a3be8c",
-      info: "#81a1c1",
-      debug: "#b48ead",
-      ip: "#88c0d0",
-      mac: "#8fbcbb",
-      command: "#88c0d0",
-    },
-  },
-  {
+  }),
+  defineTheme({
     id: "solarized-dark",
     label: "Solarized Dark",
     description: "Classic sysadmin palette",
@@ -299,18 +292,11 @@ export const TERMINAL_THEMES: TerminalTheme[] = [
       brightCyan: "#93a1a1",
       brightWhite: "#fdf6e3",
     },
-    semantic: {
-      error: "#dc322f",
-      warning: "#b58900",
-      success: "#859900",
-      info: "#268bd2",
-      debug: "#6c71c4",
-      ip: "#2aa198",
-      mac: "#93a1a1",
-      command: "#2aa198",
-    },
-  },
-  {
+    // Solarized uses its bright slots for base tones, so `brightGreen` is a
+    // grey (#586e75): the shell prompt keeps the palette's real green.
+    semanticOverrides: { command: "#859900" },
+  }),
+  defineTheme({
     id: "light",
     label: "Paper Light",
     description: "Light theme for bright rooms",
@@ -337,17 +323,7 @@ export const TERMINAL_THEMES: TerminalTheme[] = [
       brightCyan: "#1b7c83",
       brightWhite: "#ffffff",
     },
-    semantic: {
-      error: "#c1272d",
-      warning: "#9a6700",
-      success: "#1a7f37",
-      info: "#007acc",
-      debug: "#8250df",
-      ip: "#1b7c83",
-      mac: "#1b7c83",
-      command: "#007acc",
-    },
-  },
+  }),
 ];
 
 export const DEFAULT_TERMINAL_THEME_ID = "obsidian";

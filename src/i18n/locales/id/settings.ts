@@ -148,6 +148,7 @@ export const settingsId: typeof settingsEn = {
       success: "Berhasil",
       info: "Info",
       debug: "Debug",
+      prompt: "Prompt shell",
     },
     recommendedFont: "Rekomendasi pasangan font",
     applyPairing: "Terapkan pasangan font",

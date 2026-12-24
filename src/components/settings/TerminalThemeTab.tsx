@@ -151,7 +151,7 @@ export function TerminalThemeTab() {
             })}
           </div>
 
-          <TerminalPreview theme={theme} font={font} />
+          <TerminalPreview theme={theme} font={font} highlight={highlight} />
 
           {theme.suggestedFont && (
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface-container)]/40 px-4 py-3">
@@ -242,7 +242,7 @@ export function TerminalThemeTab() {
               step={0.5}
               value={font.fontSize}
               onChange={(e) => setFont({ fontSize: Number(e.target.value) })}
-              className="w-56 shrink-0 accent-[#00d2b4]"
+              className="w-56 shrink-0 accent-[var(--primary)]"
             />
           </div>
 
@@ -263,7 +263,7 @@ export function TerminalThemeTab() {
               step={0.05}
               value={font.lineHeight}
               onChange={(e) => setFont({ lineHeight: Number(e.target.value) })}
-              className="w-56 shrink-0 accent-[#00d2b4]"
+              className="w-56 shrink-0 accent-[var(--primary)]"
             />
           </div>
 

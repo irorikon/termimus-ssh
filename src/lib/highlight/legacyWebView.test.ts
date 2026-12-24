@@ -36,6 +36,6 @@ test("built-in profile loads and highlights on a WebView without lookbehind or t
   expect(out.emulated).toBe(true);
   expect(out.indices).toBe(false);
   expect(out.errors).toEqual([]);
-  expect(out.ruleCount).toBe(8);
+  expect(out.ruleCount).toBe(9);
   expect(out.tokens).toEqual(["10.0.0.1", "00:1a:2b:3c:4d:5e", "fe80::1", "error"]);
 });

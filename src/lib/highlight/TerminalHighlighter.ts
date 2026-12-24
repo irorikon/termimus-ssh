@@ -10,8 +10,9 @@ import {
   type LogicalLine,
 } from "./cells";
 import { getMatcher, type MatcherClient } from "./matcherClient";
+import { resolveHighlightColor } from "./color";
 import { resolveProfile, toMatchRules, type ResolvedRule } from "./resolve";
-import type { ColorRef, MatchRule, Span } from "./types";
+import type { MatchRule, Span } from "./types";
 
 export interface HighlighterConfig {
   settings: HighlightSettings;
@@ -22,29 +23,6 @@ export interface HighlighterConfig {
 const MAX_LINE_LENGTH = 2000;
 const MAX_DECORATIONS = 500;
 const SPAN_CACHE_LIMIT = 2000;
-
-/** xterm decorations only accept #RRGGBB — strip alpha / expand shorthand. */
-function toRgbHex(color: string | undefined): string | undefined {
-  const m = color ? /^#([0-9a-fA-F]{3,8})$/.exec(color.trim()) : null;
-  if (!m) return undefined;
-  let hex = m[1];
-  if (hex.length === 3 || hex.length === 4) {
-    hex = hex
-      .slice(0, 3)
-      .split("")
-      .map((c) => c + c)
-      .join("");
-  } else if (hex.length > 6) {
-    hex = hex.slice(0, 6);
-  }
-  return hex.length === 6 ? `#${hex}` : undefined;
-}
-
-function resolveColor(ref: ColorRef | undefined, colors: TerminalSemanticColors): string | undefined {
-  if (!ref) return undefined;
-  if (ref.startsWith("#")) return toRgbHex(ref);
-  return toRgbHex(colors[ref as keyof TerminalSemanticColors]);
-}
 
 /** What the highlighter needs from the matcher (replaceable in tests). */
 export type Matcher = Pick<MatcherClient, "match"> & Partial<Pick<MatcherClient, "subscribe">>;
@@ -328,9 +306,9 @@ export class TerminalHighlighter {
         if (wanted.size >= MAX_DECORATIONS) break;
         const rule = ruleSet.byId.get(seg.ruleId);
         if (!rule) continue;
-        const fg = resolveColor(rule.color, config.colors);
+        const fg = resolveHighlightColor(rule.color, config.colors);
         if (!fg) continue;
-        const bg = resolveColor(rule.background, config.colors);
+        const bg = resolveHighlightColor(rule.background, config.colors);
         const tail = `${seg.x}:${seg.width}:${seg.ruleId}:${fg}:${bg ?? ""}:${rule.underline ? 1 : 0}`;
         wanted.set(`${seg.row}:${tail}`, { row: seg.row, x: seg.x, width: seg.width, rule, fg, bg });
       }

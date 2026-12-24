@@ -148,6 +148,7 @@ export const settingsZh: typeof settingsEn = {
       success: "成功",
       info: "信息",
       debug: "调试",
+      prompt: "Shell 提示符",
     },
     recommendedFont: "推荐字体搭配",
     applyPairing: "应用推荐搭配",

@@ -1,47 +1,42 @@
+import { useMemo } from "react";
+import { createPreviewHighlighter } from "../../lib/highlight/preview";
 import type { TerminalTheme } from "../../lib/terminalThemes";
+import type { HighlightSettings } from "../../stores/terminalThemeMigrate";
 import type { TerminalFontSettings } from "../../stores/useTerminalThemeStore";
 
-interface Segment {
-  text: string;
-  color?: string;
-  underline?: boolean;
-}
+/** Sample output shown in the preview — highlighted by the real rules. */
+const PREVIEW_LINES = [
+  "root@termimus:~$ ssh admin@192.168.1.10 -p 2200",
+  "INFO: connected — session ready [0O 1lI != <= >=]",
+  "WARNING: cipher fallback negotiated for 192.168.1.10:22",
+  "error: failed to reach 00:1a:2b:3c:4d:5e — debug trace below",
+];
 
 /** Fake terminal preview — plain divs, never a real xterm instance. */
 export function TerminalPreview({
   theme,
   font,
+  highlight,
 }: {
   theme: TerminalTheme;
   font?: TerminalFontSettings;
+  highlight?: HighlightSettings;
 }) {
-  const s = theme.semantic;
   const fg = theme.xterm.foreground ?? "#f0f6fc";
   const bg = theme.xterm.background ?? "#0a0e14";
+  const enabled = highlight?.enabled ?? true;
+  const disabledRules = highlight?.disabledBuiltinRules;
 
-  const lines: Segment[][] = [
-    [
-      { text: "⚡ ", color: s.warning },
-      { text: "root@termimus", color: s.command },
-      { text: "  ~  ", color: s.info },
-      { text: "ssh user@192.168.1.10 -p 2200" },
-    ],
-    [
-      { text: "INFO", color: s.info },
-      { text: ": connected -> session ready" },
-      { text: " [0O 1lI != <= >=]" },
-    ],
-    [
-      { text: "WARNING", color: s.warning },
-      { text: ": cipher fallback negotiated for " },
-      { text: "192.168.1.10:22", color: s.ip, underline: true },
-    ],
-    [
-      { text: "Build ", color: fg },
-      { text: "completed successfully", color: s.success },
-      { text: " in 1.24s (status: 0)" },
-    ],
-  ];
+  // Same profile, rules and colour resolution as the live overlay, so the
+  // preview can only colour what the terminal itself would colour, in the
+  // same theme colour.
+  const lines = useMemo(() => {
+    const highlightLine = createPreviewHighlighter(theme.semantic, {
+      enabled,
+      disabledRules,
+    });
+    return PREVIEW_LINES.map((line) => highlightLine(line));
+  }, [theme, enabled, disabledRules]);
 
   return (
     <div
@@ -77,6 +72,7 @@ export function TerminalPreview({
                 key={j}
                 style={{
                   color: seg.color,
+                  backgroundColor: seg.background,
                   textDecoration: seg.underline ? "underline" : undefined,
                 }}
               >
